@@ -208,7 +208,7 @@ def ouvrir_visite():
 
 @app.after_request
 def _entetes(r):
-    r.headers["Cache-Control"] = "private, no-store"
+    r.headers["Cache-Control"] = "public, max-age=2592000" if request.path.startswith("/static/polices/") else "private, no-store"
     r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; form-action 'self' " + app.config["OCULARIUM"]      # la connexion peut mener à Ocularium
     r.headers["X-Content-Type-Options"] = "nosniff"; r.headers["Referrer-Policy"] = "same-origin"      # un lien d'activation ne fuit pas
     if g.get("nouvelle"): r.set_cookie("visite", g.nouvelle, samesite="Lax", httponly=True, secure=request.host == app.config["HOTE"])
@@ -1863,7 +1863,7 @@ def archives(): return libre("archives.html", P=[p for p in mes_projets() if p["
 def dossier_permis(c, racines="RACINES"): return any(Path(c).resolve().is_relative_to(Path(r).resolve()) for r in app.config[racines])
 
 
-AFFICHAGE = {"theme": {"auto": "Comme l’appareil", "clair": "Clair", "sombre": "Sombre", "lumi": "Lumi", "contraste": "Contraste fort", "terminal": "Terminal", "win98": "Windows 98"},
+AFFICHAGE = {"theme": {"auto": "Comme l’appareil", "clair": "Clair", "sombre": "Sombre", "contraste": "Contraste fort", "terminal": "Terminal", "win98": "Windows 98"},
              "taille": {"petite": "Petite", "normale": "Normale", "grande": "Grande", "geante": "Très grande"}, "largeur": {"normale": "Normale", "large": "Large", "pleine": "Toute la fenêtre"}}
 
 

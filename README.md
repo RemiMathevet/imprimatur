@@ -20,7 +20,7 @@ Suivi de thèse et d'article pour un service : écrire, relire, tenir les délai
 - **À voir** : une bulle prévient qui relit d'une demande, et qui écrit d'une relecture rendue, d'une réponse ou d'une version écrite par un autre. Vérifié chaque minute, page ouverte ; sur ordinateur, le navigateur peut prévenir hors de l'onglet.
 - **Liens de lecture** : pour un cosignataire ou un juré sans compte, le manuscrit en une page, 7 à 90 jours, avec ou sans les lames. Le lien se coupe d'un geste. Qui l'a peut lire.
 - **Menu Fichier** : nouveau manuscrit (vide, Markdown ou dossier exporté), archives, accès, envoi au service.
-- **Menu Paramètres** : couleurs (claires, sombres, contraste fort et trois autres), taille du texte et largeur de la page, gardées par appareil ; pour l'administrateur, dossiers et adresses du service, comptes, et ce qui a été réglé au lancement.
+- **Menu Paramètres** : couleurs (claires, sombres, contraste fort, terminal, Windows 98), taille du texte et largeur de la page, gardées par appareil ; pour l'administrateur, dossiers et adresses du service, comptes, et ce qui a été réglé au lancement.
 
 ## Envoyer au service
 
@@ -99,4 +99,4 @@ Pour montrer un vrai manuscrit sans le publier : `python demo/presenter.py manus
 
 ## Licence
 
-Apache 2.0, voir [LICENSE](LICENSE).
+Apache 2.0, voir [LICENSE](LICENSE). Les polices DM Sans et JetBrains Mono (`static/polices/`) sont sous licence OFL 1.1, jointe à côté d'elles.

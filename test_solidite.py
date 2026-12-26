@@ -110,7 +110,7 @@ def droits():
         # sans rien écrire : aperçu, contrôle des références
         ("POST", "/p/1/apercu", dict(texte="x"), EQUIPE, 200), ("POST", "/p/1/references", dict(acte="verifier"), EQUIPE), ("POST", "/p/1/comme", dict(membre=M["dominique"]), ""), ("POST", "/p/1/remettre", {}, ""),
         # hors d'un manuscrit
-        ("GET", "/", None, LUS + "xa"), ("GET", "/archives", None, LUS + "xa"), ("GET", "/parametres", None, LUS + "xa"), ("POST", "/parametres", dict(theme="lumi"), LUS + "xa"), ("GET", "/nouveautes", None, LUS + "xa"), ("GET", "/nouveau", None, LUS + "xa"), ("POST", "/nouveau", dict(genre="article", langue="fr", role="interne", titre="T", nom="N"), "idrlxa"),
+        ("GET", "/", None, LUS + "xa"), ("GET", "/archives", None, LUS + "xa"), ("GET", "/parametres", None, LUS + "xa"), ("POST", "/parametres", dict(theme="terminal"), LUS + "xa"), ("GET", "/nouveautes", None, LUS + "xa"), ("GET", "/nouveau", None, LUS + "xa"), ("POST", "/nouveau", dict(genre="article", langue="fr", role="interne", titre="T", nom="N"), "idrlxa"),
         ("GET", "/comptes", None, "a", 302), ("POST", "/comptes", dict(acte="creer", nom="Neuf"), "a", 200), ("GET", "/destinations", None, "a", 302), ("POST", "/destinations", lambda: dict(nom="D", cible=str(d / "service")), "a"), ("GET", "/lire", None, "v")]
     AILLEURS = {"static", "connexion", "deconnexion", "invitation", "ouvrir_lien", "liaison", "passe", "sortie"}      # sans rôle : jetons et billets, éprouvés dans test_imprimatur.py
     ou = A.app.url_map.bind("localhost"); vus = {(m, ou.match(u.split("?")[0], m)[0]) for m, u, *_ in CAS}; routes = {(m, r.endpoint) for r in A.app.url_map.iter_rules() if r.endpoint not in AILLEURS for m in r.methods & {"GET", "POST"}}

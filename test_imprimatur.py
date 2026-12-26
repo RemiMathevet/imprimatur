@@ -344,8 +344,8 @@ assert I.poster("/p/1/stats", critere="Autre chose").status_code == 302 and "apr
 photo_.backup(con); con.commit()
 
 # Paramètres : l'affichage tient dans un cookie, chacun règle le sien ; seul l'administrateur voit le serveur
-tete = lambda k, u="/": vu(k, u).split(">")[1]; assert "data-" not in tete(X); assert X.poster("/parametres", theme="lumi", de="/p/1/stats").location == "/parametres?de=/p/1/stats" and 'data-theme="lumi"' in tete(X, "/p/1") and "data-" not in tete(C)
-X.poster("/parametres", taille="grande"); assert 'data-theme="lumi" data-taille="grande"' in tete(X) and "data-largeur" not in tete(X); assert X.poster("/parametres", theme="<x>").status_code == X.poster("/parametres").status_code == 400 and 'data-theme="lumi"' in tete(X); X.poster("/parametres", theme="auto", taille="normale"); assert "data-" not in tete(X)
+tete = lambda k, u="/": vu(k, u).split(">")[1]; assert "data-" not in tete(X); assert X.poster("/parametres", theme="terminal", de="/p/1/stats").location == "/parametres?de=/p/1/stats" and 'data-theme="terminal"' in tete(X, "/p/1") and "data-" not in tete(C)
+X.poster("/parametres", taille="grande"); assert 'data-theme="terminal" data-taille="grande"' in tete(X) and "data-largeur" not in tete(X); assert X.poster("/parametres", theme="<x>").status_code == X.poster("/parametres").status_code == 400 and 'data-theme="terminal"' in tete(X); X.poster("/parametres", theme="auto", taille="normale"); assert "data-" not in tete(X)
 for faux in ('"><script>.grande', "lumi", "....", ""): assert "<script>" not in A.app.test_client().get("/connexion", headers={"Cookie": f"affichage={faux}"}).get_data(as_text=True)
 with A.app.test_request_context(headers={"Cookie": "affichage=x.grande.large.y"}): assert A.affichage() == {"theme": "auto", "taille": "grande", "largeur": "large"}
 for faux in ("//ailleurs.exemple", "https://ailleurs.exemple", "/p/1?x=//y", "javascript:x"): assert X.poster("/parametres", theme="auto", de=faux).location == "/parametres" and "Revenir au manuscrit" not in vu(X, "/parametres?de=" + faux)
@@ -358,7 +358,9 @@ css = "".join((A.Path(A.__file__).with_name("static") / f).read_text() for f in 
 def clarte(c): c = c[1:] if len(c) == 7 else "".join(x * 2 for x in c[1:]); L_ = [int(c[i:i + 2], 16) / 255 for i in (0, 2, 4)]; return sum(p_ * (x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4) for p_, x in zip((.2126, .7152, .0722), L_))
 contraste = lambda a, b: (max(clarte(a), clarte(b)) + .05) / (min(clarte(a), clarte(b)) + .05); assert bloc_(":root:not([data-theme])") == bloc_("[data-theme=sombre]")
 for t_ in list(A.AFFICHAGE["theme"])[1:]:
-    V_ = bloc_(f"[data-theme={t_}]"); assert len(V_) == 14, (t_, len(V_)); bas_ = [(t_, a, b, round(contraste(V_[a], V_[b]), 1)) for a in ("texte", "doux", "ok", "ko", "att", "lien") for b in ("fond", "carte") if contraste(V_[a], V_[b]) < 4.5] + [(t_, a, b) for a, b in (("texte", "bande"), ("texte", "ins"), ("texte", "del"), ("texte", "neuf"), ("fond", "lien")) if contraste(V_[a], V_[b]) < 4.5]; assert not bas_, bas_
+    V_ = bloc_(f"[data-theme={t_}]"); bandeau = [("surbande", "bande")] if "surbande" in V_ else [("texte", "bande"), ("lien", "bande")]; assert len(V_) - ("surbande" in V_) == 16, (t_, len(V_))
+    paires = [(a, b) for a in ("texte", "doux", "ok", "ko", "att", "lien") for b in ("fond", "carte")] + [("texte", "ins"), ("texte", "del"), ("texte", "neuf"), ("sur", "plein")] + bandeau; bas_ = [(t_, a, b, round(contraste(V_[a], V_[b]), 1)) for a, b in paires if contraste(V_[a], V_[b]) < 4.5]; assert not bas_, bas_
+r = X.lire("/static/polices/dm-sans-latin.woff2"); assert r.status_code == 200 and "max-age" in r.headers["Cache-Control"] and "no-store" in X.lire("/static/style.css").headers["Cache-Control"] and "http" not in css.replace("https://github", "")
 
 # l'article cité soutient-il la phrase ? Découpe en phrases, garde-fous du code, pannes, reprise, avis d'une personne
 assert [s for s, _ in A.phrases("# T\n\nVu par Khong et al. [@k] et p. ex.\n**ici**. « Oui » dit-il. [@a; @b] Fin [@c].\n\n- puce [@e].\n- autre [@f; @fig:x]\n\n| 12 % [@g] | non |")] == ["Vu par Khong et al. [@k] et p. ex. **ici**.", "« Oui » dit-il [@a; @b].", "Fin [@c].", "- puce [@e].", "- autre [@f; @fig:x]", "| 12 % [@g] | non |"]
