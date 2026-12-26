@@ -127,12 +127,12 @@ class Porte:
         suite = request.values.get("suite", "/"); suite = suite if re.fullmatch(r"/(?![/\\])[^\x00-\x20\\]*", suite) else "/"      # un chemin d'ici : Werkzeug ôte une tabulation en écrivant l'en-tête, et « /\t/ailleurs » deviendrait « //ailleurs »
         identifiant, souci, etat = request.form.get("identifiant", "").strip()[:120], "", 200
         if request.method == "POST":
-            c = self.chercher(identifiant); t = time.time()
-            if self.bloque(identifiant, c and self.reconnu(c), t): souci, etat = "Trop d'essais. Attends un quart d'heure.", 429
+            c = self.chercher(identifiant); t = time.time(); qui = c["cle"] if c else identifiant      # compté sous la clé du compte : son adresse ne donne pas une seconde série d'essais
+            if self.bloque(qui, c and self.reconnu(c), t): souci, etat = "Trop d'essais. Attends un quart d'heure.", 429
             else:
                 with ARGON: bon = bon_mdp(c or self.leurre(), request.form.get("mdp", "")[:500])
                 if c and bon and self.second(c, request.form.get("code", "").strip()[:16]):
-                    with self.verrou: self.echecs.pop(self.cles(identifiant)[0], None); [L.remove(t) for k in self.cles(identifiant)[1:] if t in (L := self.echecs.get(k, []))]
+                    with self.verrou: self.echecs.pop(self.cles(qui)[0], None); [L.remove(t) for k in self.cles(qui)[1:] if t in (L := self.echecs.get(k, []))]
                     return self.connaitre(redirect(suite, 303), c)
                 souci, etat = "Identifiant, mot de passe ou code refusé." if self.code else "Identifiant ou mot de passe refusé.", 401
         e = html.escape

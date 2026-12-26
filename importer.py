@@ -92,16 +92,25 @@ def lire(texte, images=None, refs=None, cle_libre=None):
     return dict(titre=html.unescape(meta.get("title", "")), auteurs=meta.get("author", ""), affiliation=meta.get("affiliations", ""), langue="en" if anglais else "fr", parties=P, refs=R, images={k: images[k] for k in images}, alertes=alertes)
 
 
+def texte_de(o):
+    """Un Markdown écrit sous Windows n'est pas toujours en UTF-8 ; un fichier binaire, lui, n'est pas un texte."""
+    try: return o.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        if b"\x00" in o: raise
+        return o.decode("cp1252")
+
+
 def lire_zip(octets, cle_libre, taille_max=300 << 20, neuf=False, saine=None):
     """saine(csl) : dit si une référence a la forme attendue ; les autres sont laissées de côté, et le bilan le dit."""
     z = zipfile.ZipFile(io.BytesIO(octets))
     if sum(i.file_size for i in z.infolist()) > taille_max: raise ValueError("archive trop grosse")
-    M = [n for n in z.namelist() if n.lower().endswith(".md") and not n.startswith("__")]; texte = z.read(next((n for n in M if n.endswith("manuscrit.md")), M[0])).decode("utf-8")
+    lu = lambda n: z.read(n) if z.getinfo(n).file_size <= 16 << 20 else (_ for _ in ()).throw(ValueError("texte trop gros"))      # un manuscrit pèse quelques centaines de ko : 250 Mo de texte dans 250 ko d'archive occuperaient le service douze secondes
+    M = [n for n in z.namelist() if n.lower().endswith(".md") and not n.startswith("__")]; texte = texte_de(lu(next((n for n in M if n.endswith("manuscrit.md")), M[0])))
     I = {re.sub(r"\W+", "-", re.sub(r"\.\w+$", "", n.split("/")[-1])).strip("-"): z.read(n) for n in z.namelist() if re.search(r"\.(png|jpe?g)$", n, re.I) and "donnees" not in n.split("/")[:-1]}; R = next((n for n in z.namelist() if n.split("/")[-1] == "references.json"), None)      # un dossier recompressé porte un étage de plus
-    J = json.loads(z.read(R)) if R else None; J = J if isinstance(J, list) or J is None else []
+    J = json.loads(lu(R)) if R else None; J = J if isinstance(J, list) or J is None else []
     refs = [(str(c.pop("id")), c) for c in J if isinstance(c, dict) and "id" in c and (not saine or saine(c))] if R else None; ecartees = len(J) - len(refs) if R else 0
     if neuf and (j := next((n for n in z.namelist() if n.split("/")[-1] == "imprimatur.json"), None)):      # dans un manuscrit neuf, les calculs ne suivent pas : leurs chiffres deviennent du texte
-        V = json.loads(z.read(j)).get("chiffres", {}); texte = re.sub(r"\[@(stat:\d+\.\w+)\]", lambda m: str(V.get(m[1], m[0])), texte).replace("tbl:stat-", "tbl:calcul-")
+        V = json.loads(lu(j)).get("chiffres", {}); texte = re.sub(r"\[@(stat:\d+\.\w+)\]", lambda m: str(V.get(m[1], m[0])), texte).replace("tbl:stat-", "tbl:calcul-")
     doc = lire(texte, I, refs, cle_libre)
     if ecartees: doc["alertes"].append(f"{ecartees} référence{'s' if ecartees > 1 else ''} mal formée{'s' if ecartees > 1 else ''} dans references.json : laissée{'s' if ecartees > 1 else ''} de côté")
     return doc

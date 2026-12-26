@@ -43,6 +43,13 @@ S.faire(base, D); f_ = d / "figures" / f1; bon_ = f_.read_bytes(); f_.write_byte
 assert e["manque"] == [f"figures/{f1}"] and (D / "figures" / f1).read_bytes() == bon_ and not S.verifier(D)[2] and S.etat(D)["manque"] == [f"figures/{f1}"], e
 con.close(); S.revenir(D, base); con = A.ouvrir(base); assert f_.read_bytes() == bon_ and not S.faire(base, D)["manque"]
 (D / "figures" / f1).write_bytes(bon_[:100]); assert S.faire(base, D)["neufs"] == 1 and (D / "figures" / f1).read_bytes() == bon_      # à l'inverse, une copie abîmée est refaite depuis le bon fichier
+# abîmé sans changer de taille (un octet retourné) : c'est l'empreinte qui juge, des deux côtés
+tordu_ = bytes([bon_[0] ^ 1]) + bon_[1:]; assert len(tordu_) == len(bon_) and S.sain(f_)
+f_.write_bytes(tordu_); e = S.faire(base, D); assert e["manque"] == [f"figures/{f1}"] and (D / "figures" / f1).read_bytes() == bon_, e
+f_.write_bytes(bon_); (D / "figures" / f1).write_bytes(tordu_); e = S.faire(base, D); assert e["neufs"] == 1 and not e["manque"] and (D / "figures" / f1).read_bytes() == bon_, e
+# la base a été retirée à la main, ses journaux sont restés : ils ne se rejouent pas sur la copie remise
+con.close(); base.rename(base.with_name("retiree.db")); Path(f"{base}-wal").write_bytes(b"journal d'une autre base"); nom, n, manque, vieux = S.revenir(D, base)
+assert vieux is None and not Path(f"{base}-wal").exists() and any(x.read_bytes() == b"journal d'une autre base" for x in base.parent.glob("*_avant_retour_*.db-wal")) and S.sqlite3.connect(base).execute("PRAGMA integrity_check").fetchone()[0] == "ok"; con = A.ouvrir(base)
 
 # ---------- tri : les 14 dernières, puis la première de chaque mois pendant un an
 T = Path(tempfile.mkdtemp()); (T / "base").mkdir(); j = datetime.now()

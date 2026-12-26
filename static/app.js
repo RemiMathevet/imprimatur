@@ -1,9 +1,11 @@
 // Confort seulement : tout marche sans, sauf l'aperçu et le brouillon local.
 const $ = (s, d = document) => d.querySelector(s);
+const mem = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }, del: k => { try { localStorage.removeItem(k); } catch {} } }; // stockage plein ou interdit par le navigateur : on s'en passe, et « Enregistrer » marche toujours
 $("[data-auto]")?.addEventListener("change", e => e.target.form.submit());
 document.addEventListener("click", e => document.querySelectorAll(".menu[open]").forEach(m => m.contains(e.target) || (m.open = false)));
 document.addEventListener("keydown", e => e.key === "Escape" && document.querySelectorAll(".menu[open]").forEach(m => { m.open = false; $("summary", m).focus(); }));
-if ($("[data-recharge]")) setTimeout(() => location.reload(), 5000);
+if ($("[data-recharge]")) { let saisi = false; addEventListener("input", () => saisi = true); setInterval(() => saisi || document.activeElement?.matches("input,textarea,select") || location.reload(), 5000); } // jamais sous les doigts de quelqu'un qui remplit un formulaire
+document.addEventListener("keydown", e => { if (e.target.matches?.("select[data-figure],select[data-cite]") && /^Arrow(Up|Down)$/.test(e.key) && !e.altKey && e.target.showPicker) { e.preventDefault(); e.target.showPicker(); } }); // ces menus agissent dès qu'on choisit : au clavier, la flèche ouvre la liste au lieu de choisir à chaque pas
 document.addEventListener("click", e => { const b = e.target.closest("[data-propose]"); if (b) $(`[name="${b.dataset.propose}"]`).value = b.textContent; });
 document.addEventListener("click", e => { const c = e.target.closest("[data-copie]"); if (c) { c.select(); navigator.clipboard?.writeText(c.value).catch(() => {}); } });
 // un lien qui prépare un fichier : le menu se referme et la page dit, en haut, que le fichier arrive
@@ -15,7 +17,7 @@ document.addEventListener("click", e => { const b = e.target.closest("[data-copi
 { const K = ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight", "b", "a"]; let k = 0; // pour le plaisir : le code Konami fait tourner les trois habillages cachés
   document.addEventListener("keydown", e => { k = e.key === K[k] ? k + 1 : +(e.key === K[0]); if (k < K.length) return; k = 0; const T = ["terminal", "win98", "synthwave"], f = new FormData(); f.set("theme", T[(T.indexOf(document.documentElement.dataset.theme) + 1) % 3]); fetch("/parametres", { method: "POST", body: f }).then(() => location.reload()); }); }
 document.addEventListener("submit", e => { const b = e.submitter, dit = e.target.dataset.patience; if (!b || !dit) return; const avant = b.textContent; setTimeout(() => b.textContent = dit); addEventListener("pagehide", () => b.textContent = avant, { once: true }); });
-const lu = $("[data-enregistre]"); if (lu) localStorage.removeItem("brouillon-" + lu.dataset.enregistre);
+const lu = $("[data-enregistre]"); if (lu) mem.del("brouillon-" + lu.dataset.enregistre);
 
 // Bulle : ce que d'autres ont fait depuis la dernière visite. Demandé à l'ouverture, puis chaque minute.
 const bulle = $("#bulle");
@@ -49,7 +51,7 @@ const ed = $("#editeur");
 if (ed) {
   const z = $("#texte"), cle = "brouillon-" + ed.dataset.cle, depart = z.value, base = ed.base.value, vu = $("#apercu"), avis = $("#brouillon");
   // grand écran : le texte à gauche, le rendu à droite, qui suit ; petit écran : l'un ou l'autre
-  const grand = matchMedia("(min-width:1100px)"), voir = $("[data-voir]"), cote = () => grand.matches && localStorage.getItem("cote") !== "non"; let tour = 0, attente;
+  const grand = matchMedia("(min-width:1100px)"), voir = $("[data-voir]"), cote = () => grand.matches && mem.get("cote") !== "non"; let tour = 0, attente;
   const rendre = async () => {
     const n = ++tour, r = await fetch(ed.dataset.apercu, { method: "POST", body: new URLSearchParams({ texte: z.value, partie: ed.dataset.partie }) }); if (!r.ok) return;
     const t = document.createElement("template"), la = {}; t.innerHTML = await r.text(); if (n !== tour) return; // HTML rendu et échappé par le serveur ; une réponse en retard n'écrase pas la suivante
@@ -58,7 +60,7 @@ if (ed) {
     vu.replaceChildren(t.content); M.forEach(([m, v]) => m.replaceWith(v));
   };
   const disposer = () => { const c = cote(); ed.classList.toggle("cote", c); vu.hidden = !c; z.hidden = false; voir.textContent = c ? "Masquer l’aperçu" : "Aperçu"; if (c) rendre(); };
-  const garder = () => { if (!vu.hidden) { clearTimeout(attente); attente = setTimeout(rendre, 400); } return z.value === depart ? localStorage.removeItem(cle) : localStorage.setItem(cle, JSON.stringify({ base, t: z.value })); };
+  const garder = () => { if (!vu.hidden) { clearTimeout(attente); attente = setTimeout(rendre, 400); } return z.value === depart ? mem.del(cle) : mem.set(cle, JSON.stringify({ base: ed.base.value, t: z.value })); };
   // brouillon : sur cet appareil à chaque frappe, sur le serveur une seconde et demie plus tard ; une seule demande à la fois, donc jamais dans le désordre
   const etat = $("#etat"), dire = (t, grave) => { etat.textContent = t; etat.className = grave ? "alerte ko" : "doux"; }; let jeton = ed.dataset.jeton, sale = false, fini = false, encours = null, minuteur = null;
   const envoyer = (texte, plus = {}) => fetch(ed.dataset.brouillon, { method: "POST", body: new URLSearchParams({ texte, jeton, base: ed.base.value, ...plus }), signal: AbortSignal.timeout(10000), keepalive: document.hidden && texte.length < 10000 }).catch(() => null);
@@ -66,18 +68,19 @@ if (ed) {
     clearTimeout(minuteur); minuteur = null;
     while (sale && !fini) {
       sale = false; const texte = z.value, r = await envoyer(texte);
-      if (r?.ok) {
-        const x = await r.json(); jeton = x.jeton; if (z.value === texte) localStorage.removeItem(cle);
+      const x = r?.ok ? await r.json().catch(() => null) : null; // une page de connexion ou de mandataire rendue à la place de la réponse n'est pas un « gardé »
+      if (x) {
+        jeton = x.jeton; if (z.value === texte) mem.del(cle);
         x.version > +ed.base.value ? dire(`Brouillon gardé, mais ${x.par} a enregistré la version ${x.version} entre-temps : ta version te sera montrée à côté avant de la remplacer.`, 1) : dire(`Brouillon gardé à ${new Date().toLocaleTimeString("fr", { hour: "2-digit", minute: "2-digit" })}. Le bouton en fait une version.`);
       } else if (r?.status === 409) {
-        fini = true; localStorage.setItem(cle + "-autre", JSON.stringify({ base, t: z.value })); dire("Ce texte a changé sur un autre appareil ou dans un autre onglet : ici, le brouillon n’est plus gardé sur le serveur. Recharge la page pour voir l’autre ; le tien te sera proposé.", 1);
+        fini = true; mem.set(cle + "-autre", JSON.stringify({ base: ed.base.value, t: z.value })); dire("Ce texte a changé sur un autre appareil ou dans un autre onglet : ici, le brouillon n’est plus gardé sur le serveur. Recharge la page pour voir l’autre ; le tien te sera proposé.", 1);
       } else {
         sale = true; minuteur = setTimeout(sauver, 10000);
-        dire(`Pas gardé sur le serveur (${!r ? "connexion perdue" : r.status === 401 ? "tu es déconnecté, reconnecte-toi dans un autre onglet" : "erreur " + r.status}). Ton texte est gardé sur cet appareil ; nouvel essai toutes les dix secondes.`, 1); break;
+        dire(`Pas gardé sur le serveur (${!r ? "connexion perdue" : r.status === 401 ? "tu es déconnecté, reconnecte-toi dans un autre onglet" : r.ok ? "réponse illisible" : "erreur " + r.status}). Ton texte est gardé sur cet appareil ; nouvel essai toutes les dix secondes.`, 1); break;
       }
     }
   })().finally(() => encours = null);
-  const tape = () => { garder(); sale = true; if (fini) localStorage.setItem(cle + "-autre", JSON.stringify({ base, t: z.value })); else minuteur ??= setTimeout(sauver, 1500); };
+  const tape = () => { garder(); sale = true; if (fini) mem.set(cle + "-autre", JSON.stringify({ base: ed.base.value, t: z.value })); else minuteur ??= setTimeout(sauver, 1500); };
   document.addEventListener("visibilitychange", () => document.hidden && sauver()); addEventListener("online", sauver);
   document.addEventListener("keydown", e => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); sauver(); } }); // le réflexe Ctrl+S garde le brouillon, au lieu d'enregistrer la page web
   ed.addEventListener("submit", async e => { e.preventDefault(); fini = true; clearTimeout(minuteur); garder(); await encours; ed.submit(); }); // un brouillon encore en route n'arrive pas après la version
@@ -106,7 +109,7 @@ if (ed) {
     const r = await fetch(ed.dataset.figures, { method: "POST", body: f }), k = new URL(r.url).searchParams.get("ajoutee"); // la page répond par une redirection qui porte la clé
     k ? figure(k) : ($("#refus").hidden = false);
   });
-  const lire = k => JSON.parse(localStorage.getItem(k) || "null"), deux = [cle, cle + "-autre"], b = deux.map(lire).find(x => x && x.t !== depart), oublier = () => { deux.forEach(k => lire(k)?.t === b.t && localStorage.removeItem(k)); avis.hidden = true; };
+  const lire = k => JSON.parse(mem.get(k) || "null"), deux = [cle, cle + "-autre"], b = deux.map(lire).find(x => x && x.t !== depart), oublier = () => { deux.forEach(k => lire(k)?.t === b.t && mem.del(k)); avis.hidden = true; };
   if (b && b.t !== depart) avis.hidden = false;
   ed.addEventListener("click", async e => {
     const d = e.target.closest("button")?.dataset; if (!d) return;
@@ -115,9 +118,9 @@ if (ed) {
     if (d.debut) { const i = z.value.lastIndexOf("\n", z.selectionStart - 1) + 1; z.setSelectionRange(i, i); mettre(d.debut); }
     if ("reprendre" in d) { z.value = b.t; ed.base.value = b.base; oublier(); tape(); }
     if ("jeter" in d) oublier();
-    if ("abandonner" in d) { const t = z.value; sale = false; fini = true; await encours; const r = await envoyer(t, { acte: "jeter" }); if (!r?.ok) return dire("Pas de réponse du serveur : le brouillon est toujours là. Recharge la page.", 1); localStorage.setItem(cle, JSON.stringify({ base, t })); location.reload(); } // abandonné par erreur : la page rechargée propose de le reprendre
+    if ("abandonner" in d) { const t = z.value; sale = false; fini = true; await encours; const r = await envoyer(t, { acte: "jeter" }); if (!r?.ok) return dire("Pas de réponse du serveur : le brouillon est toujours là. Recharge la page.", 1); mem.set(cle, JSON.stringify({ base: ed.base.value, t })); location.reload(); } // abandonné par erreur : la page rechargée propose de le reprendre
     if ("voir" in d) {
-      if (grand.matches) { localStorage.setItem("cote", cote() ? "non" : "oui"); return disposer(); }
+      if (grand.matches) { mem.set("cote", cote() ? "non" : "oui"); return disposer(); }
       if (vu.hidden) await rendre();
       vu.hidden = !vu.hidden; z.hidden = !vu.hidden; e.target.textContent = vu.hidden ? "Aperçu" : "Écrire";
     }
@@ -133,13 +136,13 @@ if (ed) {
     const ici = T.findLast(t => t[0] <= i)?.[0];
     arbre.replaceChildren(...T.map(([n, k, t]) => { const li = document.createElement("li"), b = document.createElement("button"); li.className = "r" + (k - 2); b.type = "button"; b.textContent = t; b.dataset.va = n; if (n === ici) b.setAttribute("aria-current", "true"); li.append(b); return li; }));
   };
-  const ouvrir = o => { plan.open = o; bplan.setAttribute("aria-expanded", o); bplan.textContent = o ? "Masquer le plan" : "Plan"; localStorage.setItem("plan", o ? "oui" : "non"); };
-  bplan.addEventListener("click", () => ouvrir(!plan.open)); arbre.addEventListener("click", e => { const b = e.target.closest("[data-va]"); if (b) { aller(+b.dataset.va); if (!grand.matches) ouvrir(false); } });
+  const ouvrir = o => { plan.open = o; bplan.setAttribute("aria-expanded", o); bplan.textContent = o ? "Masquer le plan" : "Plan"; mem.set("plan", o ? "oui" : "non"); };
+  bplan.addEventListener("click", () => ouvrir(!plan.open)); arbre.addEventListener("click", e => { const b = e.target.closest("[data-va]"); if (!b) return; if (z.hidden) vu.querySelectorAll("h1,h2,h3,h4,h5,h6")[[...arbre.querySelectorAll("[data-va]")].indexOf(b)]?.scrollIntoView({ block: "start" }); else aller(+b.dataset.va); if (!grand.matches) ouvrir(false); }); // ponytail: en aperçu seul, le n-ième titre du plan est le n-ième titre rendu (faux si un bloc de code contient une ligne « # »)
   niveau.addEventListener("change", () => {
     const [i, l] = ligne(), vieux = (l.match(/^ {0,3}#{1,6}[ \t]*/) || [""])[0], neuf = +niveau.value ? "#".repeat(niveau.value) + " " : "", ou = Math.max(z.selectionStart + neuf.length - vieux.length, i + neuf.length);
     z.focus(); z.setSelectionRange(i, i + vieux.length);
     if (!document.execCommand(neuf ? "insertText" : "delete", false, neuf)) z.setRangeText(neuf, i, i + vieux.length, "end");
     z.setSelectionRange(ou, ou); tape(); situer();
   });
-  for (const t of ["keyup", "click", "focus", "input"]) z.addEventListener(t, situer); situer(); if (grand.matches && !bplan.hidden && localStorage.getItem("plan") === "oui") ouvrir(true);
+  for (const t of ["keyup", "click", "focus", "input"]) z.addEventListener(t, situer); situer(); if (grand.matches && !bplan.hidden && mem.get("plan") === "oui") ouvrir(true);
 }

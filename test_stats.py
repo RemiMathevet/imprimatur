@@ -52,6 +52,10 @@ assert abs(large(honnete) / large(vrai) - 1) < .12 and large(naif) < .55 * large
 C, L = jeu(cas=["A", "A", "B", "B"] + [f"C{i}" for i in range(16)], poids=[1, 3, 5, 7] + list(range(10, 26)), g=["x"] * 10 + ["y"] * 10); ici = dict(question="comparer", mesure=1, groupe=2, unite="plusieurs", patient=0, ref="x")
 r = calc(C, L, resume="moyenne", **ici)[0]; assert (r["chiffres"]["na"], r["chiffres"]["nb"]) == ("10", "8") and "leur moyenne" in r["methode"]; assert brut(C, L, resume="max", test="welch", **ici)["effet"] != brut(C, L, resume="moyenne", test="welch", **ici)["effet"]
 refuse("Dis comment résumer", calc, C, L, **ici); L[1][2] = "y"; refuse("change d’une ligne à l’autre chez 1 patient[.]", calc, C, L, resume="moyenne", **ici)
+# un groupe codé par des nombres (stade 1, 2, 3) reste un groupe : pas de « stade 1,5 » pour qui a deux lignes, et rien à résumer quand tout ce qu'on décrit est qualitatif
+C, L = jeu(cas=["A", "A", "B", "B", "C", "C", "D", "E", "F"], sexe=["F", "F", "M", "M", "F", "F", "M", "F", "M"], stade=[1, 1, 2, 2, 3, 3, 1, 2, 3]); ici = dict(question="decrire", colonnes=[1], groupe=2, unite="plusieurs", patient=0)
+t = calc(C, L, **ici)[0]; assert "1,5" not in str(t) and "1.5" not in str(t), t
+L[1][2] = "2"; refuse("« stade » change d’une ligne à l’autre chez 1 patient[.]", calc, C, L, resume="moyenne", **ici)
 
 # ---------- ce qui doit être refusé plutôt que calculé de travers
 ici = dict(question="comparer", mesure=0, groupe=1); x = [str(i) for i in range(20)]; g = ["a", "b"] * 10

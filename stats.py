@@ -73,9 +73,12 @@ def charger(C, L, D):
         elif q not in ("accord", "diagnostic"):                    # une seule valeur par patient
             ou = {}
             for i, x in enumerate(G): ou.setdefault(x, []).append(i)
+            groupe = K[-1] if q == "decrire" and D.get("groupe") is not None else K[1] if q == "comparer" else None      # un groupe codé 1, 2, 3 reste un groupe : on n'en fait pas la moyenne
             for k in K:
                 V = [[k.v[i] for i in R if k.v[i] is not None] for R in ou.values()]
-                if k.mesure and D.get("resume") in ("moyenne", "max"): k.poser([None if not x else max(x) if D["resume"] == "max" else math.fsum(x) / len(x) for x in V])
+                if k is groupe and (n := sum(len(set(x)) > 1 for x in V)): raise Refus(f"« {k.nom} » change d’une ligne à l’autre chez {n} patient{'s' * (n > 1)}. Ajoute au fichier une colonne avec une seule valeur par patient.")
+                elif k is groupe: k.poser([x[0] if x else None for x in V])
+                elif k.mesure and D.get("resume") in ("moyenne", "max"): k.poser([None if not x else max(x) if D["resume"] == "max" else math.fsum(x) / len(x) for x in V])
                 elif k.mesure: raise Refus("Dis comment résumer les lignes d’un patient : leur moyenne, ou la plus haute.")
                 elif n := sum(len(set(x)) > 1 for x in V): raise Refus(f"« {k.nom} » change d’une ligne à l’autre chez {n} patient{'s' * (n > 1)}. Ajoute au fichier une colonne avec une seule valeur par patient.")
                 else: k.poser([x[0] if x else None for x in V])

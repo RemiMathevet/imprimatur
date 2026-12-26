@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% import "_macros.html" as x %}{% block titre %}Ce que disent les articles{% endblock %}{% block corps %}{% set peut = m.role in ('interne','directeur') %}<h1>Ce que disent les articles cités</h1>
+{% extends "base.html" %}{% import "_macros.html" as x %}{% block titre %}Ce que disent les articles{% endblock %}{% block corps %}{% set peut = m.role in ('interne','directeur') and not p.archive %}<h1>Ce que disent les articles cités</h1>
 <p>Un modèle lit chaque article, entier s’il est en accès libre, sinon son résumé, et dit s’il soutient la phrase qui le cite. Le passage montré est toujours retrouvé mot pour mot dans l’article.</p>
 <p class="alerte att"><b>Il se trompe parfois, dans les deux sens.</b> Il montre où regarder ; c’est toi qui tranches.</p>
 {% if panne and not encours %}<p class="alerte ko">{{ panne }}</p>{% endif %}

@@ -78,7 +78,7 @@ Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien 
     python test_sauvegarde.py              # copies coupées net, retour, mails par un serveur SMTP fabriqué
     python test_bases.py                   # livres du service, par un serveur MCP fabriqué
     ./test_installation.sh                 # suit INSTALLER.md avec Docker, puis efface tout
-    python test_solidite.py                # droits, concurrence, interruption, Word, exports ; un nom pour une seule famille
+    python test_solidite.py                # droits, audit, concurrence, interruption, Word, exports ; un nom pour une seule famille
 
 `--auth-db auth.db`, facultatif : les administrateurs d'un autre site entrent avec leur mot de passe et leur TOTP, table `users(username, password, salt, role, active, totp_secret)`. Un administrateur peut jouer chaque rôle de la thèse fictive.
 `--racine-donnees /srv/donnees` : dossier où l'administrateur peut ouvrir des lectures à l'onglet Données.

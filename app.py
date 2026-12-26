@@ -234,7 +234,7 @@ def _auth():
     c = par_liaison() if liaison_ else app.config["PORTE"].qui()
     if not c: return app.config["PORTE"].refuser()
     g.compte, g.admin, g.lecture, g.qui = c["cle"], bool(c["admin"]), bool(c["lecture"]), c["nom"]; g.lien = c.get("lien") if isinstance(c.get("lien"), dict) else None      # un compte a aussi une colonne « lien » : l'empreinte de son lien d'activation
-    if g.lien and (request.endpoint not in ("lire", "export", "servir_figure", "passe", "liaison")): return redirect("/lire") if request.method == "GET" else abort(403)      # un invité n'a qu'une page
+    if g.lien and request.endpoint not in ("lire", "export", "servir_figure", "passe", "liaison") and (request.endpoint, request.method) != ("parametres", "POST"): return redirect("/lire") if request.method == "GET" else abort(403)      # un invité n'a qu'une page, et le réglage de son affichage
     if g.lecture and request.method == "POST" and request.endpoint != "parametres": abort(403)      # l'affichage ne touche que son cookie
     if app.config["VISITES"]: ouvrir_visite()
 
@@ -273,6 +273,9 @@ def _entetes(r):
     return r
 
 
+def joignable(m): return bool(m["compte"]) or jouable(g.p)      # sans compte, personne ne rendra la relecture : sauf dans la thèse fictive, où l'on joue chaque rôle
+
+
 def jouable(p):
     """Un administrateur joue chaque rôle de la thèse fictive ; dans la démonstration, de tout manuscrit, puisque la copie est à lui."""
     return g.admin and (p["demo"] or bool(app.config["VISITES"]) and len(g.membres) > 1)
@@ -294,6 +297,7 @@ def projet(pid, *roles):
     if g.m and g.lecture: g.m = g.m | {"role": "lecteur"}
     if not g.m:
         abort(404)
+    if request.endpoint == "comme": return p      # changer de rôle n'écrit rien, et la route vérifie elle-même qu'on y a droit : sans cela, qui joue le lecteur ne pourrait plus en sortir
     if roles and g.m["role"] not in roles or request.method == "POST" and g.m["role"] == "lecteur":
         abort(403)
     if p["archive"] and request.method == "POST" and not request.path.endswith("/archiver"):
@@ -545,6 +549,7 @@ def mail(p, a, objet, corps, lien):
     actif = bool(m) or app.config["MAIL_SCRIPT"] and app.config["MAIL_A"]
     parti = "non envoyé : envoi coupé" if not actif else "non envoyé : la thèse fictive n'écrit à personne" if m and p["demo"] else "non envoyé : pas d'adresse pour cette personne" if m and not vers_ else "non envoyé : plafond du jour atteint" if deja >= MAILS_JOUR else "envoi en cours"
     i = ecrire("INSERT INTO mails(projet,a,objet,corps,quand,parti) VALUES(?,?,?,?,?,?)", p["id"], a["nom"], objet, corps, maintenant(), parti)
+    g.parti = parti
     if parti == "envoi en cours":
         k = (f"[Imprimatur] {objet}", corps, m, vers_) if m else (f"[Imprimatur, maquette] {objet}", f"Maquette : ce mail irait à {a['nom']} ({a['role']}).\n\n{corps}")
         threading.Thread(target=_envoyer, args=(base(), i, *k), daemon=True).start()
@@ -775,12 +780,12 @@ def voir_partie(pid, paid):
     projet(pid); partie(pid, paid); pa = next(x for x in parties(pid) if x["id"] == paid); num = numeros(pid); ouverte(paid)
     mienne = next((r for r in pa["attente"] if r["relecteur"] == g.m["id"]), None)
     return page("partie.html", enregistre=session.pop("enregistre", "") == f"{pid}-{paid}", pa=pa, plan=plan(pa["texte"]), B=[rendre(b, num) for b in blocs(pa["texte"])], F=fils(paid, pa["texte"]), mienne=mienne,
-                V=q("SELECT * FROM versions WHERE partie=? ORDER BY n DESC", paid), relecteurs=[m for m in g.membres if m["role"] in ("directeur", "relecteur") and m["id"] not in {r["relecteur"] for r in pa["attente"]}])
+                V=q("SELECT * FROM versions WHERE partie=? ORDER BY n DESC", paid), relecteurs=[m for m in g.membres if m["role"] in ("directeur", "relecteur") and joignable(m) and m["id"] not in {r["relecteur"] for r in pa["attente"]}])
 
 
 @app.route("/p/<int:pid>/partie/<int:paid>/ecrire", methods=["GET", "POST"])
 def ecrire_partie(pid, paid):
-    dit_ref = lambda k, c: " ".join(str(x) for x in (((c.get("author") or [{}])[0].get("family") or k), (((c.get("issued") or {}).get("date-parts") or [[""]])[0] or [""])[0]) if x) + (" · " + c["title"][:60] if c.get("title") else "")      # « Khong 2016 · Sampling… » plutôt que la clé
+    dit_ref = lambda k, c: " ".join(str(x) for x in (((c.get("author") or [{}])[0].get("family") or k), (((c.get("issued") or {}).get("date-parts") or [[""]])[0] or [""])[0]) if x) + (" · " + titre(c)[:60] if titre(c) else "")      # « Khong 2016 · Sampling… » plutôt que la clé
     projet(pid, "interne"); partie(pid, paid); pa = next(x for x in parties(pid) if x["id"] == paid); refs = dict(refs=[(r["cle"], dit_ref(r["cle"], json.loads(r["csl"]))) for r in q("SELECT cle, csl FROM refs WHERE projet=? ORDER BY cle", pid)], objets=list({f["cle"]: f | {"legende": poser_chiffres(f["legende"])} for f in figures_de(pid)}.values()), images=sorted(images(pid)), chiffres=[(f"stat:{n}.{k}", f"{v} ({DITS.get(k, k)}, calcul n° {n})") for n, a in analyses(pid).items() for k, v in a["R"]["chiffres"].items()])
     b = un("SELECT * FROM brouillons WHERE partie=? AND qui=?", paid, g.compte)
     if request.method == "GET":
@@ -828,7 +833,7 @@ def diff(pid, paid):
 def demander(pid, paid):
     """L'interne demande une relecture ; un directeur ou un relecteur peut aussi en ouvrir une de lui-même. La version courante est figée."""
     p = projet(pid); pa0 = partie(pid, paid); pa = next(x for x in parties(pid) if x["id"] == paid)
-    qui = next((m for m in g.membres if m["role"] in ("directeur", "relecteur") and str(m["id"]) == champ("relecteur")), None) if g.m["role"] == "interne" else g.m
+    qui = next((m for m in g.membres if m["role"] in ("directeur", "relecteur") and joignable(m) and str(m["id"]) == champ("relecteur")), None) if g.m["role"] == "interne" else g.m
     if not qui or not pa["n"]: abort(400)
     with seul():
         r = (un("SELECT id FROM relectures WHERE partie=? AND relecteur=? AND rendue IS NULL", paid, qui["id"]) or {}).get("id"); neuve = not r
@@ -876,7 +881,7 @@ def ma_relecture(pid, rid):
 @app.route("/p/<int:pid>/relecture/<int:rid>")
 def relire(pid, rid):
     p, r = ma_relecture(pid, rid)
-    if r["rendue"]: return redirect(f"/p/{pid}/partie/{r['partie']}")
+    if r["rendue"] or p["archive"]: return redirect(f"/p/{pid}/partie/{r['partie']}")      # archivé : la relecture attend que le manuscrit sorte des archives
     ouverte(r["partie"])
     num, B = numeros(pid), blocs(r["texte"]); C = q("SELECT * FROM commentaires WHERE relecture=? ORDER BY id", rid)
     for c in C: c["diff"] = mots(B[c["bloc"]], c["propose"]) if c["propose"] else None
@@ -1007,7 +1012,7 @@ def regler_refs(pid):
     elif acte == "zotero":
         try:
             f = request.files.get("fichier"); items = json.loads(f.read() if f and f.filename else champ("json")); items = items if isinstance(items, list) else items["items"]
-            assert items and all(isinstance(c, dict) and titre(c) for c in items); [vancouver(c) for c in items]
+            assert items and all(ref_saine(c) for c in items)
         except Exception: return redirect(ici + "?souci=json")
     else: abort(400)
     with seul():
@@ -1287,13 +1292,14 @@ def page_donnees(pid):
         try:
             if o == "fichier":
                 if not f or not f.filename: raise donnees.Refus("Choisis un fichier.")
-                lieu = re.sub(r"[^\w.() -]+", "_", Path(f.filename.replace("\\", "/")).name)[-120:]; x = deposer(f.read(), lieu)
+                lieu = re.sub(r"[^\w.() -]+", "_", Path(f.filename.replace("\\", "/")).name)[-120:]
             elif not lieu: raise donnees.Refus("Donne le chemin ou l'adresse.")
+            if suspect(lieu, champ("nom")): raise donnees.Refus("Le nom ou le chemin contient ce qui ressemble à un numéro d'examen ou de sécurité sociale.")
+            issu = request.form.get("issu", 0, int) or None; issu and la_donnee(pid, issu)      # tout se vérifie avant d'écrire : un fichier refusé ne reste pas sur le disque
+            if o == "fichier": x = deposer(f.read(), lieu)
             elif o == "nominatif": x = {"etat": "jamais ouvert"}
             elif o == "adresse" and ((u := urllib.parse.urlparse(lieu if "//" in lieu else "//" + lieu)).username or u.password or "@" in u.netloc): raise donnees.Refus("Adresse à écrire sans identifiant ni mot de passe.")
             else: x = releve(o, lieu)
-            if suspect(lieu, champ("nom")): raise donnees.Refus("Le nom ou le chemin contient ce qui ressemble à un numéro d'examen ou de sécurité sociale.")
-            issu = request.form.get("issu", 0, int) or None; issu and la_donnee(pid, issu)
             x = dict(projet=pid, nom=champ("nom")[:120], nature=champ("nature"), origine=o, lieu=lieu, licence=champ("licence")[:120] or None, issu=issu, script=champ("script")[:300] or None, quand=maintenant(), vu=maintenant()) | x
             ecrire(f"INSERT INTO donnees({','.join(x)}) VALUES({','.join('?' * len(x))})", *x.values()); return redirect(f"/p/{pid}/donnees")
         except donnees.Refus as e: souci = str(e)
@@ -1767,7 +1773,7 @@ def comparer(p, nomf, octets):
             if n := next((n for n in N if nu(n).lower().endswith(".docx")), None): word = z.read(n)
             if any(n.lower().endswith(".md") for n in N): doc = importer.lire_zip(octets, cle_libre, saine=ref_saine)
             if n := next((n for n in N if nu(n) == "imprimatur.json"), None): x = json.loads(z.read(n)); E, S = x["parties"], x["donnees"]
-    elif nomf.lower().endswith(".md"): doc = importer.lire(octets.decode("utf-8"), None, None, cle_libre)
+    elif nomf.lower().endswith(".md"): doc = importer.lire(importer.texte_de(octets), None, None, cle_libre)
     else: raise donnees.Refus("Il faut le Word de travail (.docx), le Markdown (.md) ou le dossier zip. Un ancien .doc ou un PDF ne se reprend pas.")
     if not word and not doc and not any("donnees" in n.split("/")[:-1] for n in N): raise donnees.Refus("Ni Word, ni Markdown, ni données dans ce fichier : rien à reprendre.")
     lu = word and retour.lire(word)
@@ -1821,6 +1827,7 @@ def reprendre(pid):
         choix = [x for i, x in enumerate(C["parties"]) if champ(f"partie{x['id']}" if x["id"] else f"neuve{i}") == str(x["n"])]      # le numéro vu à l'écran : une version arrivée entre-temps n'est pas couverte sans être vue
         faites, anciens = [], []
         try:
+            if any(x["id"] and champ(f"partie{x['id']}") not in ("", str(x["n"])) for x in C["parties"]): raise sqlite3.IntegrityError      # cochée sur une version qui n'est plus la dernière
             with seul() as b:
                 if not b.execute("DELETE FROM retours WHERE id=?", (r["id"],)).rowcount: return redirect(ici)      # déjà repris dans un autre onglet
                 neufs, _ = ranger(pid, {k: o for k, o in C["images"].items() if any(f"(fig:{k})" in x["texte"] for x in choix)})
@@ -1903,7 +1910,7 @@ def nouveau():
     if f and f.filename:
         o = f.read()
         if o[:4] == b"\xd0\xcf\x11\xe0": return refaire("Ancien format Word (.doc), ou Word protégé par un mot de passe : enregistre-le en .docx, sans mot de passe.")
-        try: doc = importer.lire(o.decode("utf-8"), None, None, cle_libre) if o[:2] != b"PK" else importer.lire_word(o, cle_libre) if "word/document.xml" in zipfile.ZipFile(io.BytesIO(o)).namelist() else importer.lire_zip(o, cle_libre, neuf=True, saine=ref_saine)
+        try: doc = importer.lire(importer.texte_de(o), None, None, cle_libre) if o[:2] != b"PK" else importer.lire_word(o, cle_libre) if "word/document.xml" in zipfile.ZipFile(io.BytesIO(o)).namelist() else importer.lire_zip(o, cle_libre, neuf=True, saine=ref_saine)
         except Exception as e: app.logger.warning("fichier de départ illisible : %s", type(e).__name__); return refaire("Fichier illisible : il faut un Word (.docx), un Markdown (.md) ou un zip exporté d'Imprimatur.")
         langue = doc["langue"]
     titre_ = champ("titre") or (doc or {}).get("titre"); limite = visee = ""
@@ -2011,13 +2018,22 @@ def proprietes(pid):
     elif acte == "membre":
         role, compte = champ("role"), champ("compte")
         if not champ("nom") or role not in ROLES[p["genre"]] or (compte and compte not in comptes()): abort(400)
+        if compte and any(compte in (m["compte"] or "").split() for m in g.membres): return redirect(ici + "?souci=deja")      # la première ligne l'emporterait : le nouveau rôle resterait lettre morte
         if role == "directeur" and g.m["role"] == "interne" and not g.admin and any(m["role"] == "directeur" for m in g.membres): return redirect(ici + "?souci=directeur")      # on ne se choisit pas un second validateur
         ecrire("INSERT INTO membres(projet,nom,role,compte,lecture) VALUES(?,?,?,?,?)", pid, champ("nom")[:120], "relecteur" if role == "lecteur" else role, compte or None, int(role == "lecteur"))
     elif acte == "retirer":
-        mid = request.form.get("membre", 0, int)
+        mid = request.form.get("membre", 0, int); cible = next((m for m in g.membres if m["id"] == mid), None)
         if mid == g.m["id"]: return redirect(ici + "?souci=toi")
-        try: ecrire("DELETE FROM membres WHERE id=? AND projet=?", mid, pid)
-        except sqlite3.IntegrityError: ecrire("UPDATE membres SET compte=NULL WHERE id=? AND projet=?", mid, pid)      # a écrit ou relu : on garde son nom, on lui retire l'accès
+        if not cible: return redirect(ici)
+        garde = cible["role"] == "directeur" and g.m["role"] == "interne" and not g.admin      # tant que la personne qui valide n'a rien rendu, l'interne peut corriger son choix ; ensuite, ce n'est plus à lui de la retirer
+        try:
+            with seul() as b:                   # une relecture demandée et pas rendue ne le sera plus : elle laisserait la partie « en relecture » pour toujours
+                b.execute("DELETE FROM commentaires WHERE relecture IN (SELECT id FROM relectures WHERE relecteur=? AND rendue IS NULL)", (mid,)); b.execute("DELETE FROM relectures WHERE relecteur=? AND rendue IS NULL", (mid,))
+                try: b.execute("DELETE FROM membres WHERE id=? AND projet=?", (mid, pid))
+                except sqlite3.IntegrityError:
+                    if garde: raise             # rien n'est défait : la transaction entière est abandonnée
+                    b.execute("UPDATE membres SET compte=NULL WHERE id=? AND projet=?", (mid, pid))      # a écrit ou relu : on garde son nom, on lui retire l'accès
+        except sqlite3.IntegrityError: return redirect(ici + "?souci=valide")
     elif acte == "partie":
         if not champ("titre"): abort(400)
         ecrire("INSERT INTO parties(projet,ordre,titre) VALUES(?,(SELECT coalesce(max(ordre),0)+1 FROM parties WHERE projet=?),?)", pid, pid, champ("titre")[:120])
@@ -2253,6 +2269,7 @@ def regler_permis(pid):
         if not ecrire_si("UPDATE projets SET permis=? WHERE id=? AND permis IS NULL", maintenant(), pid): abort(409)
         ecrire("UPDATE jalons SET fait=? WHERE projet=? AND cle='permis'", maintenant(), pid)
         mail(p, {"nom": "Scolarité du 3e cycle", "role": "scolarité"}, "Demande de permis d'imprimer", f"{g.m['nom']} demande le permis d'imprimer pour « {p['titre']} », soutenance visée le {fr(p['visee'])}.\n\nPièces : permis signé par le président du jury, page de couverture avec le jury, résumé et mots-clés, rapport du président, adresses des membres du jury.", ici)
+    if g.parti != "envoi en cours": flash("Demande notée ici. Le courrier à la scolarité n’est pas parti : Imprimatur n’a pas son adresse. Envoie-lui le dossier toi-même.", "att")
     return redirect(ici)
 
 

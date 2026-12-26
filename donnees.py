@@ -20,13 +20,27 @@ def ext(nom): return Path(nom).suffix.lower().lstrip(".")
 def case(v): return "" if v is None else str(int(v)) if isinstance(v, float) and v.is_integer() else v.isoformat() if hasattr(v, "isoformat") else str(v)
 
 
-def bornees(L, large=None):
-    """Les lignes, tant que le tableau tient : quelques ko de lignes inégales, complétées à la plus longue, feraient des Go."""
-    n = 0
+def bornees(L, large=None, deja=None):
+    """Les lignes, tant que le tableau tient : quelques ko de lignes inégales, complétées à la plus longue, feraient des Go. deja : [cases déjà comptées], que les feuilles d'un classeur se partagent."""
+    deja = [0] if deja is None else deja
     for l in L:
-        n += large or len(l)
-        if n > CASES_MAX: raise Refus("Tableau de plus de deux millions de cases : note-le sans le lire.")
+        deja[0] += large or len(l)
+        if deja[0] > CASES_MAX: raise Refus("Tableau de plus de deux millions de cases : note-le sans le lire.")
         yield l
+
+
+def _texte(octets):
+    try: return octets.decode("utf-8-sig")
+    except UnicodeDecodeError: return octets.decode("cp1252")
+
+
+def _feuilles(x, cle=""):
+    """Chaque valeur d'un JSON, avec la clé qui la porte."""
+    if isinstance(x, dict):
+        for k, v in x.items(): yield from _feuilles(v, str(k))
+    elif isinstance(x, list):
+        for v in x: yield from _feuilles(v, cle)
+    elif x is not None: yield cle, case(x)
 
 
 def _cles(x):
@@ -44,15 +58,16 @@ def lire(octets, nom):
             import openpyxl
             with zipfile.ZipFile(io.BytesIO(octets)) as z:
                 if sum(i.file_size for i in z.infolist()) > 300 << 20: raise Refus("Classeur trop gros une fois ouvert.")
-            F = {f.title: [[case(v) for v in L] for L in bornees(f.iter_rows(values_only=True, max_row=LIGNES_MAX))] for f in openpyxl.load_workbook(io.BytesIO(octets), read_only=True, data_only=True).worksheets}
+            wb = openpyxl.load_workbook(io.BytesIO(octets), read_only=True, data_only=True); n = [0]      # un seul compte pour tout le classeur : trois cents feuilles juste sous le plafond le passeraient trois cents fois
+            try: F = {f.title: [[case(v) for v in L] for L in bornees(f.iter_rows(values_only=True, max_row=LIGNES_MAX), deja=n)] for f in wb.worksheets}
+            finally: wb.close()
         else:
-            try: t = octets.decode("utf-8-sig")
-            except UnicodeDecodeError: t = octets.decode("cp1252")
+            t = _texte(octets)
             if e == "json":
                 x = json.loads(t)
                 if isinstance(x, list) and x and all(isinstance(y, dict) for y in x): C = list(dict.fromkeys(k for y in x for k in y)); list(bornees(x, len(C))); return {"": (C, [[case(y.get(k)) if not isinstance(y.get(k), (dict, list)) else json.dumps(y[k], ensure_ascii=False) for k in C] for y in x])}
                 return {"": (list(dict.fromkeys(_cles(x))), [])}
-            sep = "\t" if e == "tsv" else max(";,\t|", key=t.split("\n", 1)[0].count); F = {"": [L for _, L in zip(range(LIGNES_MAX), csv.reader(io.StringIO(t, newline=""), delimiter=sep))]}
+            sep = "\t" if e == "tsv" else max(";,\t|", key=t.split("\n", 1)[0].count); F = {"": list(bornees(L for _, L in zip(range(LIGNES_MAX), csv.reader(io.StringIO(t, newline=""), delimiter=sep))))}      # compté ligne à ligne : quarante Mo de séparateurs ne sont pas tous dépliés avant d'être refusés
     except Refus: raise
     except Exception as x: raise Refus(f"Fichier illisible ({type(x).__name__}).")
     out = {}
@@ -75,8 +90,12 @@ def nominatives(T):
 
 def sain(octets, nom):
     """Lit et vérifie ; rend les feuilles."""
-    T = lire(octets, nom)
-    if N := nominatives(T): raise Refus(f"Colonnes nominatives : {', '.join(N[:6])}. Retire-les, ou déclare ces données « nominatives » : seul leur chemin sera noté.")
+    T = lire(octets, nom); N = nominatives(T)
+    if ext(nom) == "json":                      # un JSON n'est pas toujours une liste de fiches plates : ses valeurs se regardent toutes, rangées par clé
+        K = {}
+        for k, v in _feuilles(json.loads(_texte(octets))): K.setdefault(k, []).append(v)
+        N += [k for k, V in K.items() if k not in N and nominatives({"": ([k], [[v] for v in V])})]
+    if N: raise Refus(f"Colonnes nominatives : {', '.join(N[:6])}. Retire-les, ou déclare ces données « nominatives » : seul leur chemin sera noté.")
     return T
 
 
@@ -103,8 +122,10 @@ def _dec(p):
 
 
 def adresse_permise(url, bases):
-    u = urllib.parse.urlparse(url); ici = lambda x: (x.scheme, x.hostname, x.port); p = _dec(u.path)
-    return u.scheme in ("http", "https") and not (u.username or u.password) and "@" not in u.netloc and ".." not in p and "\\" not in p and any(ici(u) == ici(b := urllib.parse.urlparse(x)) and (u.path + "/").startswith(b.path.rstrip("/") + "/") for x in bases)
+    try:
+        u = urllib.parse.urlsplit(url); ici = lambda x: (x.scheme, x.hostname, x.port); p = _dec(u.path)      # urlsplit garde « ; » dans le chemin : « /public;.. » n'est pas sous « /public/ »
+        return u.scheme in ("http", "https") and not (u.username or u.password) and "@" not in u.netloc and ".." not in p and "\\" not in p and any(ici(u) == ici(b := urllib.parse.urlsplit(x)) and (u.path + "/").startswith(b.path.rstrip("/") + "/") for x in bases)
+    except ValueError: return False             # un port qui n'en est pas un
 
 
 class SansDetour(urllib.request.HTTPRedirectHandler):

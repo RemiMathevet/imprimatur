@@ -110,7 +110,7 @@ def droits():
         # sans rien écrire : aperçu, contrôle des références
         ("POST", "/p/1/apercu", dict(texte="x"), EQUIPE, 200), ("POST", "/p/1/references", dict(acte="verifier"), EQUIPE), ("POST", "/p/1/comme", dict(membre=M["dominique"]), ""), ("POST", "/p/1/remettre", {}, ""),
         # hors d'un manuscrit
-        ("GET", "/", None, LUS + "xa"), ("GET", "/archives", None, LUS + "xa"), ("GET", "/parametres", None, LUS + "xa"), ("POST", "/parametres", dict(theme="terminal"), LUS + "xa"), ("GET", "/nouveautes", None, LUS + "xa"), ("GET", "/nouveau", None, LUS + "xa"), ("POST", "/nouveau", dict(genre="article", langue="fr", role="interne", titre="T", nom="N"), "idrlxa"),
+        ("GET", "/", None, LUS + "xa"), ("GET", "/archives", None, LUS + "xa"), ("GET", "/parametres", None, LUS + "xa"), ("POST", "/parametres", dict(theme="terminal"), LUS + "xav"), ("GET", "/nouveautes", None, LUS + "xa"), ("GET", "/nouveau", None, LUS + "xa"), ("POST", "/nouveau", dict(genre="article", langue="fr", role="interne", titre="T", nom="N"), "idrlxa"),
         ("GET", "/comptes", None, "a", 302), ("POST", "/comptes", dict(acte="creer", nom="Neuf"), "a", 200), ("POST", "/parametres/ia", dict(acte="retirer"), "a"), ("POST", "/parametres/ia", dict(acte="garder", adresse="ftp://x", modele="m"), "a", 200), ("POST", "/parametres/ia", dict(acte="essayer"), "a", 409), ("POST", "/parametres/bases", dict(acte="retirer"), "a"), ("POST", "/parametres/bases", dict(acte="garder", nom="x", adresse="ftp://x"), "a", 200), ("POST", "/parametres/bases", dict(acte="essayer"), "a", 409), ("GET", "/p/1/livres", None, EQUIPE), ("POST", "/p/1/livres", dict(phrase="une phrase entière"), EQUIPE, 200), ("POST", "/parametres/mails", dict(acte="retirer"), "a"), ("POST", "/parametres/mails", dict(acte="garder", serveur=""), "a", 200), ("POST", "/parametres/mails", dict(acte="essayer"), "a", 409), ("POST", "/parametres/sauvegarde", {}, "a"), ("GET", "/destinations", None, "a", 302), ("POST", "/destinations", lambda: dict(nom="D", cible=str(d / "service")), "a"), ("GET", "/lire", None, "v")]
     AILLEURS = {"static", "connexion", "deconnexion", "invitation", "ouvrir_lien", "liaison", "passe", "sortie"}      # sans rôle : jetons et billets, éprouvés dans test_imprimatur.py
     ou = A.app.url_map.bind("localhost"); vus = {(m, ou.match(u.split("?")[0], m)[0]) for m, u, *_ in CAS}; routes = {(m, r.endpoint) for r in A.app.url_map.iter_rules() if r.endpoint not in AILLEURS for m in r.methods & {"GET", "POST"}}
@@ -565,6 +565,126 @@ def plan_pdf(o):
     corps = [re.sub(r"(?m)(^|\s{2,})\d+$", "", p) if i < une else re.sub(r"(?:^|\n) *(\d+|[ivxl]+)\s*$", "", p) for i, p in enumerate(pages)]      # les numéros du sommaire et des pieds de page se vérifient à part
     # lettres et chiffres comptés à part : selon sa version, pdftotext colle ou non un appel en exposant au mot
     return dict(mots=dict(sorted(collections.Counter(re.findall(r"[^\W\d_]+|\d+|[^\w\s]|_", " ".join(corps))).items())), format=info["Page size"].split("(")[-1].strip(" )"), titre=info["Title"].strip(), images=[f"{x[3]} × {x[4]} px" for x in images], polices=sorted({n for x in polices if (n := x[0].split("+")[-1]).startswith("Liberation")}), incorporees=all("yes" in x for x in polices)), numeros, pages
+
+
+@famille
+def audit():
+    """Second audit, fait par un autre modèle le 26 décembre : chaque défaut confirmé garde ici son témoin."""
+    d, con = monde(); v = lambda s, *a: valeur(con, s, *a); I, D, R, L, AD = (Client(x) for x in "idrla"); mid = lambda c: v("SELECT id FROM membres WHERE projet=1 AND compte=?", c); pa = v("SELECT id FROM parties WHERE projet=1 AND titre='Discussion'")
+    # l'interne ne retire pas la personne qui valide son travail ; le directeur, lui, le peut encore
+    # l'interne ne retire pas la personne qui a déjà relu son travail (et le refus ne défait rien) ; tant qu'elle n'a rien rendu, il peut corriger son choix
+    attend = lambda c: v("SELECT count(*) FROM relectures WHERE relecteur=? AND rendue IS NULL", mid(c)); rendues = v("SELECT count(*) FROM relectures WHERE relecteur=? AND rendue IS NOT NULL", mid("dominique")); n = attend("dominique"); assert rendues and n, "le monde d'essai ne donne plus au directeur une relecture rendue et une en attente"
+    assert I.poster("/p/1/proprietes", acte="retirer", membre=mid("dominique")).location.endswith("souci=valide") and mid("dominique") and attend("dominique") == n and "ce n’est plus à l’interne de la retirer" in I.lire("/p/1/proprietes?souci=valide").get_data(as_text=True)
+    con.execute("INSERT INTO membres(projet,nom,role,compte) VALUES(1,'Dr Second','directeur','chef')"); con.commit(); assert I.poster("/p/1/proprietes", acte="retirer", membre=mid("chef")).location.endswith("/proprietes") and not mid("chef")
+    # un compte déjà dans le manuscrit n'y entre pas une seconde fois : son premier rôle resterait le vrai
+    assert I.poster("/p/1/proprietes", acte="membre", nom="Alex en lecteur", role="lecteur", compte="alex").location.endswith("souci=deja") and v("SELECT count(*) FROM membres WHERE projet=1 AND compte='alex'") == 1
+    # pas de relecture demandée à qui n'a pas de compte ; et retirer un relecteur clôt sa relecture pas rendue
+    con.execute("INSERT INTO membres(projet,nom,role) VALUES(1,'Pr Sans Compte','relecteur')"); con.commit(); sc = v("SELECT id FROM membres WHERE nom='Pr Sans Compte'")
+    assert "Pr Sans Compte" not in I.lire(f"/p/1/partie/{pa}").get_data(as_text=True) and I.poster(f"/p/1/partie/{pa}/relecture", relecteur=sc).status_code == 400 and not v("SELECT count(*) FROM relectures WHERE relecteur=?", sc)
+    en_attente = v("SELECT count(*) FROM relectures WHERE relecteur=? AND rendue IS NULL", mid("alex")); assert en_attente, "le monde d'essai n'a plus de relecture en attente chez le relecteur : ce témoin ne prouverait rien"
+    assert D.poster("/p/1/proprietes", acte="retirer", membre=mid("alex")).status_code == 302 and not v("SELECT count(*) FROM relectures r JOIN membres m ON m.id=r.relecteur WHERE m.nom='Dr Alex Témoin' AND r.rendue IS NULL")
+    # un titre en liste (format Crossref) ne casse pas l'éditeur ; un DOI qui n'est pas du texte est refusé sans erreur
+    con.execute("INSERT INTO refs(projet,cle,csl) VALUES(1,'liste2020',?)", (json.dumps({"title": ["Un titre en liste"], "author": [{"family": "L"}], "issued": {"date-parts": [[2020]]}}),)); con.commit()
+    t = I.lire(f"/p/1/partie/{pa}/ecrire"); assert t.status_code == 200 and "Un titre en liste" in t.get_data(as_text=True)
+    r = I.k.post("/p/1/references", data=dict(acte="zotero", fichier=(io.BytesIO(json.dumps([{"id": "d", "title": "T", "DOI": 12345, "author": [{"family": "D"}], "issued": {"date-parts": [[2020]]}}]).encode()), "r.json")), headers=I.h); assert r.status_code == 302 and r.location.endswith("souci=json")
+    # un fichier refusé ne reste pas sur le disque
+    F = lambda: {str(p) for p in Path(d).rglob("*") if p.is_file() and "donnees" in p.parts}; avant = F()
+    assert I.k.post("/p/1/donnees", data=dict(origine="fichier", nature="traitée", nom="Mesures", fichier=(io.BytesIO(b"a;b\n1;2\n"), "1850175123456.csv")), headers=I.h).status_code == 400
+    assert I.k.post("/p/1/donnees", data=dict(origine="fichier", nature="traitée", nom="Mesures", issu="9999", fichier=(io.BytesIO(b"a;b\n1;3\n"), "m.csv")), headers=I.h).status_code == 404 and F() == avant
+    assert I.k.post("/p/1/donnees", data=dict(origine="fichier", nature="traitée", nom="Mesures", fichier=(io.BytesIO(b"a;b\n1;3\n"), "m.csv")), headers=I.h).status_code == 302 and len(F()) == len(avant) + 1
+    # le ralentissement de connexion compte par compte : la clé puis l'adresse ne donnent pas deux séries d'essais
+    PO = A.app.config["PORTE"]; PO.echecs.clear(); con.execute("UPDATE comptes SET mail='camille@chu.example' WHERE cle='camille'"); con.commit(); codes = []
+    with A.app.test_client() as k:
+        for n in range(8): codes.append(k.post("/connexion", data=dict(identifiant=("camille", "camille@chu.example")[n % 2], mdp="faux"), headers={"Origin": "http://localhost"}).status_code)
+    PO.echecs.clear(); assert codes[:5] == [401] * 5 and codes[5:] == [429] * 3, codes
+    # la demande de permis dit que le courrier n'est pas parti, faute d'adresse
+    con.execute("UPDATE projets SET demo=0 WHERE id=1"); con.execute("UPDATE jalons SET fait='2026-01-01' WHERE projet=1"); con.commit(); cond = A.conditions; A.conditions = lambda p: [(True, "tout est prêt", "", "/p/1")]; lc = A.lire_courrier; A.lire_courrier = lambda: {"mode": "smtp", "hote": "smtp.exemple", "mdp": ""}
+    try: assert I.poster("/p/1/permis", acte="demander").status_code == 302 and "Le courrier à la scolarité n’est pas parti" in I.lire("/p/1/permis").get_data(as_text=True) and v("SELECT parti FROM mails ORDER BY id DESC").startswith("non envoyé")
+    finally: A.conditions = cond; A.lire_courrier = lc
+    # thèse fictive : qui joue le lecteur peut changer de rôle de nouveau
+    con.execute("UPDATE projets SET demo=1 WHERE id=1"); con.commit(); AD.k.set_cookie("comme", str(mid("lou")))
+    assert AD.poster("/p/1/archiver").status_code == 403 and AD.poster("/p/1/comme", membre=mid("camille")).status_code == 302 and I.poster("/p/1/comme", membre=mid("lou")).status_code == 403
+    con.execute("UPDATE projets SET demo=0 WHERE id=1"); con.commit()
+    # un invité par lien règle son affichage, et rien d'autre
+    V = Client("v"); r = V.poster("/parametres", theme="malvoyant", ici="/lire"); assert r.status_code == 303 and r.location == "/lire" and "affichage=malvoyant" in r.headers["Set-Cookie"]
+    t = V.lire("/lire").get_data(as_text=True); assert 'class="vite"' in t and "Tous les réglages" not in t and V.lire("/parametres").status_code == 302 and V.poster("/p/1/proprietes", acte="titre", titre="x", langue="fr").status_code == 403
+
+    # ---- fichiers : chaque essai dans un processus bridé à 3 Go, pour qu'un retour du défaut casse l'essai et pas la machine
+    import donnees as Do, document as Doc, importer, multiprocessing, zipfile
+    def bride(f, *a):
+        q = multiprocessing.get_context("fork").Queue()
+        def enfant_():
+            resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+            try: f(*a); q.put("lu")
+            except MemoryError: q.put("mémoire épuisée")
+            except Exception as e: q.put(f"{type(e).__name__} : {e}")
+        p = multiprocessing.get_context("fork").Process(target=enfant_); t0 = time.time(); p.start(); p.join(30)
+        if p.is_alive(): p.kill(); p.join(); return "bloqué"
+        return q.get() if not q.empty() else f"mort ({p.exitcode})"
+    mot = lambda corps, **autres: paquet({"[Content_Types].xml": "<Types/>", "word/document.xml": f'<w:document xmlns:w="{W_}"><w:body>{corps}</w:body></w:document>'} | {k.replace("__", "/"): v for k, v in autres.items()})
+    def paquet(F, mode=zipfile.ZIP_DEFLATED):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", mode) as z: [z.writestr(k, x) for k, x in F.items()]
+        return b.getvalue()
+    W_ = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    # un Word de quelques centaines d'octets : une case « large de 500 millions », une liste « au milliardième niveau »
+    assert bride(retour.lire, mot('<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="500000000"/></w:tcPr><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc></w:tr></w:tbl>')) == "lu"
+    assert bride(retour.lire, mot('<w:p><w:pPr><w:numPr><w:ilvl w:val="1000000000"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>a</w:t></w:r></w:p>', word__numbering_xml=f'<w:numbering xmlns:w="{W_}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>')) == "lu"
+    # 32 Mo de texte dans 32 ko d'archive : refusé avant d'être lu ; un Markdown écrit sous Windows se lit, un binaire non
+    assert bride(importer.lire_zip, paquet({"manuscrit.md": b"a" * (32 << 20)}), A.cle_libre) == "ValueError : texte trop gros"
+    assert importer.lire_zip(paquet({"manuscrit.md": "---\ntitle: Été\n---\n\n# Résumé\n\nUn été.".encode("cp1252")}), A.cle_libre)["titre"] == "Été" and importer.texte_de("\ufeffé".encode("utf-8")) == "é"
+    try: importer.texte_de(b"\xff\x00\xfe"); raise SystemExit("un binaire passe pour un texte")
+    except UnicodeDecodeError: pass
+    r = I.k.post("/nouveau", data=dict(genre="article", langue="fr", role="interne", titre="", nom="Camille", fichier=(io.BytesIO("---\ntitle: Étude sous Windows\n---\n\n# Résumé\n\nUn été.\n".encode("cp1252")), "etude.md")), headers=I.h); assert r.status_code == 302 and v("SELECT titre FROM projets ORDER BY id DESC") == "Étude sous Windows"
+    # adresses : « ; » ne fait pas sortir du dossier permis, un port qui n'en est pas un ne casse rien
+    B = ["https://serveur.exemple/public/"]; ok = lambda u: Do.adresse_permise(u, B)
+    assert ok("https://serveur.exemple/public/a.csv") and ok("https://serveur.exemple/public/a;x=1/b.csv") and not any(ok(u) for u in ("https://serveur.exemple/public;%2f..%2f..%2fprive", "https://serveur.exemple/public;..", "https://serveur.exemple/public/..;/prive", "https://serveur.exemple:99999/public/a.csv", "https://serveur.exemple:abc/public/a.csv", "https://serveur.exemple/publicx/a.csv"))
+    # tableaux : le plafond de cases vaut pour tout le classeur, et pour un texte fait de séparateurs
+    def classeur():
+        import openpyxl
+        wb = openpyxl.Workbook(write_only=True)
+        for s in range(3):
+            ws = wb.create_sheet(f"f{s}")
+            for l in range(120): ws.append([None] * 16383 + [1])      # 1 966 080 cases par feuille : chacune passe, pas les trois
+        b = io.BytesIO(); wb.save(b); return b.getvalue()
+    assert "deux millions de cases" in bride(Do.lire, classeur(), "x.xlsx") and "deux millions de cases" in bride(Do.lire, (b";" * 4000 + b"\n") * 2000, "x.csv") and len(Do.lire(b"a;b\n1;2\n", "x.csv")[""][1]) == 1
+    # données nominatives dans un JSON qui n'est pas une liste de fiches plates
+    for x in ({"patients": [{"c1": "jean.dupont@chu.example", "c2": "1850175123456"}] * 3}, [{"patient": {"numero": "1850175123456"}, "v": 1}] * 3, {"contact": {"courriel": "x"}}):
+        try: Do.sain(json.dumps(x).encode(), "x.json"); raise SystemExit(f"JSON nominatif accepté : {x}")
+        except Do.Refus as e: assert "nominatives" in str(e), e
+    assert Do.sain(json.dumps({"mesures": [{"poids": 1.5, "stade": "II"}] * 3, "unite": "kg"}).encode(), "x.json")
+    assert [Doc.romain(n) for n in (-1, 0, 1, 4, 14)] == ["", "", "i", "iv", "xiv"]
+    # synchro d'un manuscrit tenu ailleurs : sans « sections » déclarées, la liste des tâches d'Imprimatur n'est pas vidée ; « fig 1.png » est retrouvée sous sa clé
+    import synchro
+    (Path(d) / "art2").mkdir(); (Path(d) / "art2" / "m.md").write_text('---\ntitle: "Deux mots"\n---\n\n# Introduction\n\nUn texte.\n\n![La coupe](fig 1.png)\n\n**Figure 1.** La coupe.\n'); (Path(d) / "art2" / "fig 1.png").write_bytes(png("blue"))
+    conf = {"membres": [{"nom": "A One", "role": "interne", "compte": "camille"}], "taches": str(Path(d) / "absente.md"), "manuscrits": [{"fichier": str(Path(d) / "art2" / "m.md")}]}; pid2, = synchro.synchro(conf)
+    con.execute("INSERT INTO taches(projet,texte) VALUES(?,?)", (pid2, "Saisie à la main")); con.commit(); list(synchro.synchro(conf))
+    assert v("SELECT count(*) FROM taches WHERE projet=? AND texte='Saisie à la main'", pid2) == 1 and "(fig:fig-1)" in v("SELECT v.texte FROM versions v JOIN parties p ON p.id=v.partie WHERE p.projet=? ORDER BY v.id DESC", pid2)
+    # retour d'un manuscrit travaillé ailleurs : une version arrive pendant qu'on regarde ce qui change, la reprise le dit au lieu de laisser la partie de côté sans un mot
+    d, con = monde(); v = lambda s, *a: valeur(con, s, *a); I = Client("i"); z = zipfile.ZipFile(io.BytesIO(I.lire("/p/1/export.zip").data)); nm = next(n for n in z.namelist() if n.endswith("manuscrit.md")); md = z.read(nm).decode(); assert "désaccords se concentrent" in md
+    h = I.k.post("/p/1/retour", data=dict(fichier=(io.BytesIO(paquet({n: z.read(n) for n in z.namelist()} | {nm: md.replace("désaccords se concentrent", "désaccords, eux, se concentrent", 1)})), "m.zip")), headers=I.h).get_data(as_text=True)
+    coche = dict(re.findall(r'name="(partie\d+)" value="(\d+)" checked', h)); rid = re.search(r'name="retour" value="(\d+)"', h)[1]; assert len(coche) == 1, coche
+    (cle, n), = coche.items(); paid = int(cle[6:]); der = lambda: con.execute("SELECT n, texte, note FROM versions WHERE partie=? ORDER BY n DESC", (paid,)).fetchone(); assert I.poster(f"/p/1/partie/{paid}/ecrire", base=n, texte=der()[1] + "\n\nUne phrase écrite entre-temps.").status_code == 302
+    r = I.poster("/p/1/retour", acte="reprendre", retour=rid, **coche); assert r.status_code == 400 and "enregistrée ailleurs" in r.get_data(as_text=True) and der()[0] == int(n) + 1 and "entre-temps" in der()[1] and v("SELECT count(*) FROM retours WHERE id=?", rid) == 1
+
+    # ---- pages : qui ne peut pas écrire (lecteur, ou manuscrit archivé) ne voit aucun formulaire que le serveur refuserait
+    def montres(qui, archive):
+        d, con = monde()
+        if archive: con.execute("UPDATE projets SET archive='2026-01-01' WHERE id=1"); con.commit()
+        k = Client(qui); vus = 0; trop = []
+        for pg in ["/p/1", "/p/1/calendrier", "/p/1/references", "/p/1/appuis", "/p/1/figures", "/p/1/donnees", "/p/1/stats", "/p/1/sigles", "/p/1/permis", "/p/1/ia", "/p/1/proprietes", "/p/1/mails", "/p/1/retour", "/p/1/export"] + [f"/p/1/partie/{i}" for (i,) in con.execute("SELECT id FROM parties WHERE projet=1")] + [f"/p/1/donnees/{i}" for (i,) in con.execute("SELECT id FROM donnees WHERE projet=1")] + [f"/p/1/relecture/{i}" for (i,) in con.execute("SELECT id FROM relectures")]:
+            r = k.lire(pg)
+            if r.status_code != 200: continue
+            t = r.get_data(as_text=True); vus += 1
+            for m in re.finditer(r'<form[^>]*method="post"[^>]*>(.*?)</form>', t[t.find("<main"):], re.S | re.I):
+                act = (re.search(r'action="([^"]*)"', m[0][:m[0].find(">")]) or [0, pg])[1]
+                if not re.search(r"/(archiver|comme)$|^/parametres", act): trop.append(f"{pg} → {act} « {re.sub(r'<[^>]+>', '', (re.search(r'<button[^>]*>(.*?)</button>', m[1], re.S) or [0, '?'])[1]).strip()[:30]} »")
+        assert vus >= 12, f"{qui} ne lit plus que {vus} pages : ce témoin ne prouverait rien"
+        return trop
+    for qui, archive in (("i", True), ("d", True), ("r", True), ("l", False), ("l", True)):
+        trop = montres(qui, archive); assert not trop, f"{qui}, {'archivé' if archive else 'ouvert'} : {len(trop)} formulaires montrés que le serveur refuse\n  " + "\n  ".join(trop)
+    assert len(montres("i", False)) > 10      # le témoin : sur un manuscrit ouvert, l'interne en voit
+    return "accès, fichiers, pages"
 
 
 @famille

@@ -124,7 +124,8 @@ class Mot:
             if niveau: out.append((niveau, t)); liste = None
             elif num and num != "0":
                 if num != liste: liste, rang = num, {}; out.append(("", ""))
-                fmt, un = self.listes.get(num, {}).get(lv, ("bullet", 1)); lv = int(lv); rang = {k: v for k, v in rang.items() if k <= lv}; rang[lv] = (rang[lv][0] + 1 if lv in rang else un, fmt)
+                fmt, un = self.listes.get(num, {}).get(lv, ("bullet", 1)); lv = min(max(int(lv), 0), 8);      # Word s'arrête à neuf niveaux : un fichier qui en annonce un milliard ne fait pas tourner la boucle
+                rang = {k: v for k, v in rang.items() if k <= lv}; rang[lv] = (rang[lv][0] + 1 if lv in rang else un, fmt)
                 puce = lambda k: "- " if rang.get(k, (1, "bullet"))[1] in ("bullet", "none") else f"{rang[k][0]}. "
                 out[-1] = ("", (out[-1][1] + "\n" + " " * sum(len(puce(k)) for k in range(lv)) + puce(lv) + t.replace("\\\n", " ")).strip("\n"))
             else:
@@ -138,7 +139,8 @@ class Mot:
             C = []; cotes = []
             for c in enfants(l, ("tc",)):
                 suite = c.find(f"{W}tcPr/{W}vMerge"); T = "" if suite is not None and suite.get(W + "val") != "restart" else " ".join(x for p in c.iter(W + "p") if (x := joindre([m for m in self.morceaux(p, True) if m[0] != "image" or self.dans_tableau.append(m[1])])))
-                larg = int(val(c, "tcPr/gridSpan", "1")); C += [T.replace("|", "\\|")] + [""] * (larg - 1); cotes += [COTES.get(val(c.find(W + "p"), "pPr/jc", ""), "---")] * larg
+                larg = min(max(int(val(c, "tcPr/gridSpan", "1")), 1), 63);      # 63 colonnes au plus dans Word : une case « large de 500 millions » ne remplit pas la mémoire
+                C += [T.replace("|", "\\|")] + [""] * (larg - 1); cotes += [COTES.get(val(c.find(W + "p"), "pPr/jc", ""), "---")] * larg
             L.append(C)
         n = max(map(len, L), default=0); L = [l + [""] * (n - len(l)) for l in L]; L.insert(1, (cotes + ["---"] * n)[:n])
         return "\n".join("|" + "".join(f"{c}|" if n == 1 else f" {c} |" if c else " |" for c in l) for n, l in enumerate(L))

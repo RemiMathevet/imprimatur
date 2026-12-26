@@ -61,9 +61,10 @@ def faire(db, dossier):
             for x in ("figures", "donnees"):
                 for f in (db.with_name(x).iterdir() if db.with_name(x).is_dir() else ()):
                     try:
-                        if not f.is_file() or f.name[0] == "." or ((g := D / x / f.name).exists() and g.stat().st_size == f.stat().st_size): continue
-                        if not sain(f): abimes.add(f"{x}/{f.name}"); continue      # le fichier du service est abîmé : il ne remplace pas la bonne copie, et il est signalé
-                        copier(f, g); neufs += 1
+                        if not f.is_file() or f.name[0] == ".": continue
+                        bon = sain(f); g = D / x / f.name      # l'empreinte, pas la taille : un fichier abîmé garde souvent la sienne
+                        if not bon: abimes.add(f"{x}/{f.name}")      # le fichier du service est abîmé : il ne remplace pas la bonne copie, et il est signalé
+                        if bon and not sain(g): copier(f, g); neufs += 1      # copie absente, ou abîmée à son tour : refaite
                     except FileNotFoundError: pass      # retiré du manuscrit entre-temps
             manque = sorted({f"{x}/{f}" for x, f in besoin if not (D / x / f).is_file()} | abimes)
             with open(t, "rb") as f: os.fsync(f.fileno())
@@ -87,16 +88,16 @@ def verifier(dossier, copie=None):
 
 def revenir(dossier, db, copie=None):
     """Remet une copie en place. La base présente n'est pas effacée : elle change de nom."""
-    p, n, manque = verifier(dossier, copie); db = Path(db); vieux = None
-    for x in ("figures", "donnees"):
-        db.with_name(x).mkdir(exist_ok=True)
-        for f in (Path(dossier) / x).iterdir():
-            if f.name[0] != "." and sain(f) and not sain(db.with_name(x) / f.name): copier(f, db.with_name(x) / f.name)      # absent ou abîmé ici : remis depuis la copie, si elle est bonne
-    if db.exists():
-        vieux = db.with_name(f"{db.stem}_avant_retour_{int(time.time())}.db"); os.replace(db, vieux)
-        for s in ("-journal", "-wal", "-shm"):
+    with open(Path(dossier) / ".verrou", "w") as v:
+        fcntl.flock(v, fcntl.LOCK_EX)           # pas pendant qu'une copie tourne : son ménage pourrait effacer celle qu'on remet
+        p, n, manque = verifier(dossier, copie); db = Path(db); vieux = db.with_name(f"{db.stem}_avant_retour_{int(time.time())}.db"); avait = db.exists()
+        for x in ("figures", "donnees"):
+            db.with_name(x).mkdir(exist_ok=True)
+            for f in (Path(dossier) / x).iterdir():
+                if f.name[0] != "." and sain(f) and not sain(db.with_name(x) / f.name): copier(f, db.with_name(x) / f.name)      # absent ou abîmé ici : remis depuis la copie, si elle est bonne
+        for s in ("", "-journal", "-wal", "-shm"):      # les journaux partent même si la base n'est plus là : laissés à côté de la copie remise, SQLite les rejouerait dessus
             if (j := Path(f"{db}{s}")).exists(): os.replace(j, f"{vieux}{s}")
-    copier(p, db); return p.stem, n, manque, vieux
+        copier(p, db); return p.stem, n, manque, vieux if avait else None
 
 
 if __name__ == "__main__":

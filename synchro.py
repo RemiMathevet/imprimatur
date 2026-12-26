@@ -19,7 +19,7 @@ def a_faire(texte, sections):
 
 def synchro(conf):
     for m in conf["manuscrits"]:
-        f = Path(m["fichier"]); I = {x.stem: x.read_bytes() for d in (f.parent, f.parent / "figures") if d.is_dir() for x in sorted(d.iterdir()) if x.suffix.lower() in (".png", ".jpg", ".jpeg")}
+        f = Path(m["fichier"]); I = {re.sub(r"\W+", "-", x.stem).strip("-"): x.read_bytes() for d in (f.parent, f.parent / "figures") if d.is_dir() for x in sorted(d.iterdir()) if x.suffix.lower() in (".png", ".jpg", ".jpeg")}
         with A.app.test_request_context():
             doc = importer.lire(f.read_text(encoding="utf-8"), I, None, A.cle_libre); M = m.get("membres") or conf["membres"]; p = A.un("SELECT id FROM projets WHERE source=?", str(f)); neuf = not p
             if neuf:
@@ -30,7 +30,7 @@ def synchro(conf):
             A.ecrire("UPDATE projets SET titre=?, auteurs=?, des=?, langue=? WHERE id=?", doc["titre"], doc["auteurs"], doc["affiliation"], doc["langue"], pid)
             bilan = A.verser(pid, A.un("SELECT id FROM membres WHERE projet=? ORDER BY id", pid)["id"], doc)
             with A.seul() as c:
-                c.execute("DELETE FROM taches WHERE projet=?", (pid,)); c.executemany("INSERT INTO taches(projet,texte) VALUES(?,?)", [(pid, t) for t in (a_faire(Path(conf["taches"]).read_text(encoding="utf-8"), m["sections"]) if m.get("sections") else [])])
+                if m.get("sections"): c.execute("DELETE FROM taches WHERE projet=?", (pid,)); c.executemany("INSERT INTO taches(projet,texte) VALUES(?,?)", [(pid, t) for t in a_faire(Path(conf["taches"]).read_text(encoding="utf-8"), m["sections"])])      # sans sections déclarées, la liste d'Imprimatur reste ce qu'elle est
             print(f"{pid} {'créé' if neuf else 'à jour'} : {doc['titre'][:70]} | " + " ; ".join(doc["alertes"] + bilan)); yield pid
 
 
