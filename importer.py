@@ -86,10 +86,12 @@ def lire(texte, images=None, refs=None, cle_libre=None):
     return dict(titre=html.unescape(meta.get("title", "")), auteurs=meta.get("author", ""), affiliation=meta.get("affiliations", ""), langue="en" if anglais else "fr", parties=P, refs=R, images={k: images[k] for k in images}, alertes=alertes)
 
 
-def lire_zip(octets, cle_libre, taille_max=300 << 20):
+def lire_zip(octets, cle_libre, taille_max=300 << 20, neuf=False):
     z = zipfile.ZipFile(io.BytesIO(octets))
     if sum(i.file_size for i in z.infolist()) > taille_max: raise ValueError("archive trop grosse")
     M = [n for n in z.namelist() if n.lower().endswith(".md") and not n.startswith("__")]; texte = z.read(next((n for n in M if n.endswith("manuscrit.md")), M[0])).decode("utf-8")
     I = {re.sub(r"\W+", "-", re.sub(r"\.\w+$", "", n.split("/")[-1])).strip("-"): z.read(n) for n in z.namelist() if re.search(r"\.(png|jpe?g)$", n, re.I) and "donnees" not in n.split("/")[:-1]}; R = next((n for n in z.namelist() if n.split("/")[-1] == "references.json"), None)      # un dossier recompressé porte un étage de plus
     refs = [(str(c.pop("id")), c) for c in json.loads(z.read(R))] if R else None
+    if neuf and (j := next((n for n in z.namelist() if n.split("/")[-1] == "imprimatur.json"), None)):      # dans un manuscrit neuf, les calculs ne suivent pas : leurs chiffres deviennent du texte
+        V = json.loads(z.read(j)).get("chiffres", {}); texte = re.sub(r"\[@(stat:\d+\.\w+)\]", lambda m: str(V.get(m[1], m[0])), texte).replace("tbl:stat-", "tbl:calcul-")
     return lire(texte, I, refs, cle_libre)

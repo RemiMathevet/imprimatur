@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-import donnees
+import donnees, stats
 from app import JALONS
 
 FIGURE = Path(__file__).with_name("static") / "deroule.png"
@@ -97,7 +97,7 @@ def semer(con, fin=False):
         for (pid,) in con.execute("SELECT id FROM projets WHERE demo=1").fetchall():
             pa = f"(SELECT id FROM parties WHERE projet={pid})"; re = f"(SELECT id FROM relectures WHERE partie IN {pa})"; co = f"(SELECT id FROM commentaires WHERE relecture IN {re})"
             con.execute(f"UPDATE donnees SET issu=NULL WHERE projet={pid} AND origine='chemin'")      # un jeu donné par un chemin tient à ce serveur : il reste
-            for s in (f"tirages WHERE donnee IN (SELECT id FROM donnees WHERE projet={pid})", f"donnees WHERE projet={pid} AND origine!='chemin'", f"reponses WHERE commentaire IN {co}", f"commentaires WHERE relecture IN {re}", f"relectures WHERE partie IN {pa}", f"versions WHERE partie IN {pa}", f"lectures WHERE partie IN {pa}", *(f"{x} WHERE projet={pid}" for x in ("parties", "appuis", "refs", "jalons", "mails", "jury", "images", "sigles", "taches", "envois", "membres"))):
+            for s in (f"analyses WHERE projet={pid}", f"criteres WHERE projet={pid}", f"tirages WHERE donnee IN (SELECT id FROM donnees WHERE projet={pid})", f"donnees WHERE projet={pid} AND origine!='chemin'", f"reponses WHERE commentaire IN {co}", f"commentaires WHERE relecture IN {re}", f"relectures WHERE partie IN {pa}", f"versions WHERE partie IN {pa}", f"lectures WHERE partie IN {pa}", *(f"{x} WHERE projet={pid}" for x in ("parties", "appuis", "refs", "jalons", "mails", "jury", "images", "sigles", "taches", "envois", "membres"))):
                 con.execute("DELETE FROM " + s)
         limite = next(d for a in (0, 1) if (d := date(date.today().year + a, 10, 31)) - date.today() > timedelta(240)); visee = limite - timedelta(156)
         while visee.weekday() > 4: visee -= timedelta(1)
@@ -137,6 +137,13 @@ def semer(con, fin=False):
                                                     ("Accord entre les lecteurs", "accord.csv", "traitée", "comptage des paires de grades", "Lecteur 1;Lecteur 2;Lames\n" + "".join(f"{a_};{b_};{L.count((a_, b_))}\n" for a_ in ("bas", "haut") for b_ in ("bas", "haut")))):
             o = texte.encode(); s = hashlib.sha256(o).hexdigest(); (ici / f"{s[:24]}.csv").write_bytes(o)
             precedent = con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,copie,taille,sha,issu,script,quand,vu,etat) VALUES(1,?,?,'fichier',?,?,?,?,?,?,?,?,'copie figée')", (nom, nature, fichier, f"{s[:24]}.csv", len(o), s, precedent, script, J(30), J(30))).lastrowid
+        r = random.Random(2); N = [(f"F{i:03d}", a_, x := r.random() < (.42 if a_ == "haut" else .16), round(r.gauss(37.2 if x else 38.9, 1.3), 1)) for i, (a_, _) in enumerate(L, 1)]      # une série de cas inventés, pour essayer les autres questions
+        o = ("cas;grade;rciu;terme;poids_placenta;score_modele\n" + "".join(f"{c};{a_};{'oui' if x else 'non'};{t};{round(r.gauss(395 if x else 465, 62) + 14 * (t - 38))};{min(.99, max(.01, r.gauss(.62 if a_ == 'haut' else .38, .17))):.2f}\n" for c, a_, x, t in N)).encode(); s = hashlib.sha256(o).hexdigest(); (ici / f"{s[:24]}.csv").write_bytes(o)
+        con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,copie,taille,sha,quand,vu,etat) VALUES(1,'Cas de la série','traitée','fichier','cas.csv',?,?,?,?,?,'copie figée')", (f"{s[:24]}.csv", len(o), s, J(30), J(30)))
+        # le critère d'abord, puis son calcul : 0,61 et son intervalle, que le directeur réclame dans les Résultats
+        did, sha, copie = con.execute("SELECT id, sha, copie FROM donnees WHERE projet=1 AND nom='Grades des deux lecteurs'").fetchone(); D = dict(question="accord", feuille="", unite="un", a=1, b=2); R, fig = stats.calculer(*donnees.lire((ici / copie).read_bytes(), "x.csv")[""], D)
+        k = con.execute("INSERT INTO criteres(projet,texte,par,quand) VALUES(1,'Accord entre les deux lecteurs sur le grade, mesuré par le kappa de Cohen','Camille Exemple',?)", (J(35),)).lastrowid
+        con.execute("INSERT INTO analyses(projet,n,tour,donnee,sha,reglages,resultat,figure,critere,par,quand) VALUES(1,1,1,?,?,?,?,?,?,'Camille Exemple',?)", (did, sha, json.dumps(D | R.pop("options") | {"test": R["test"], "entetes": {"a": "lecteur_1", "b": "lecteur_2"}}), json.dumps(R, ensure_ascii=False), fig, k, J(2)))
         con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,quand,vu,etat) VALUES(1,'Correspondance lames et patientes','brute','nominatif','/poste-du-labo/these/correspondance.xlsx',?,?,'jamais ouvert')", (J(30), J(30)))
         refs = [(k, dict(c)) for k, c in REFS]
         if fin:

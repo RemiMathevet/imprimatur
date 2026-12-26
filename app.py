@@ -21,7 +21,7 @@ from markdown_it import MarkdownIt
 from markupsafe import Markup, escape
 from PIL import Image
 
-import document, donnees, ia, importer, planche, porte, retour, sigles
+import document, donnees, ia, importer, planche, porte, retour, sigles, stats
 
 app = Flask(__name__)
 app.config.update(MAX_CONTENT_LENGTH=40 << 20, OCULARIUM="", LIAISON="", DB=str(Path(__file__).with_name("imprimatur.db")), AUTH_DB=None, HOTE="", MAIL_SCRIPT=None, MAIL_A=None, MAGOS=None, MODELE=None, RACINES=[], RACINES_DONNEES=[], VISITES=None, PRIVE=None, SANS_TOTP=False, PIXELS=80_000_000)
@@ -51,11 +51,13 @@ CREATE TABLE IF NOT EXISTS lectures(membre INTEGER NOT NULL, partie INTEGER NOT 
 CREATE TABLE IF NOT EXISTS retours(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT NOT NULL, contenu BLOB NOT NULL, quand TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS articles(doi TEXT PRIMARY KEY, lu TEXT NOT NULL, texte TEXT NOT NULL, quand TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS appuis(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, cle TEXT NOT NULL, doi TEXT NOT NULL, phrase TEXT NOT NULL, verdict TEXT NOT NULL, passage TEXT NOT NULL, raison TEXT NOT NULL, lu TEXT NOT NULL, modele TEXT, quand TEXT NOT NULL, decision TEXT CHECK(decision IN('bonne','à revoir')), par TEXT, decide TEXT, UNIQUE(projet,cle,doi,phrase));
+CREATE TABLE IF NOT EXISTS criteres(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, texte TEXT NOT NULL, par TEXT, quand TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS analyses(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, n INTEGER NOT NULL, tour INTEGER NOT NULL, donnee INTEGER NOT NULL REFERENCES donnees, sha TEXT, reglages TEXT NOT NULL, resultat TEXT NOT NULL, figure BLOB, critere INTEGER REFERENCES criteres, par TEXT, quand TEXT NOT NULL, UNIQUE(projet,n,tour));
 CREATE TABLE IF NOT EXISTS guides(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT, texte TEXT, quand TEXT, etat TEXT, modele TEXT, ecartees INTEGER);
 CREATE TABLE IF NOT EXISTS regles(id INTEGER PRIMARY KEY, guide INTEGER NOT NULL REFERENCES guides, genre TEXT, champ TEXT, valeur TEXT, libelle TEXT, jours INTEGER, citation TEXT, etat TEXT NOT NULL DEFAULT 'proposée');
 """
-VERSION, AJOUTS = 7, ["images ADD source TEXT", "destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
-                      "images ADD um_px REAL", "membres ADD lecture INTEGER DEFAULT 0", "images ADD recette TEXT"]
+VERSION, AJOUTS = 8, ["images ADD source TEXT", "destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
+                      "images ADD um_px REAL", "membres ADD lecture INTEGER DEFAULT 0", "images ADD recette TEXT", "images ADD stat INTEGER"]
 AVIS = {"valide": "validé", "reprendre": "à reprendre", "avis": "simple avis"}
 # ponytail: jours restants supposés par état, parties faites l'une après l'autre ; à remplacer par l'estimation de l'interne si l'alerte sonne trop ou trop peu
 RESTE = {"à écrire": 30, "en cours": 20, "à reprendre": 14, "en relecture": 14, "à relire": 14, "validée": 0}
@@ -252,6 +254,7 @@ def nom(mid): return next((m["nom"] for m in g.membres if m["id"] == mid), "?")
 # ---------- texte : paragraphes, différences, citations ----------
 md = MarkdownIt("commonmark", {"html": False}).enable("table").disable("image")      # une image vient de la base, jamais d'une adresse : LibreOffice irait la chercher
 OBJET = re.compile(r"(?:!\[(?P<legende>.*)\]\(fig:(?P<fig>[\w.-]+)\)|(?:Table|Tableau)\s*:\s*(?P<titre>.*?)\s*\{#tbl:(?P<tbl>[\w.-]+)\})", re.S)
+CHIFFRE = re.compile(r"\[@stat:(\d{1,6})\.(\w{1,20})\]")      # un chiffre calculé : [@stat:3.effet]
 CITE = re.compile(r"( ?)\[(@[\w:.-]+(?:\s*;\s*@[\w:.-]+)*)\]")
 
 
@@ -263,7 +266,7 @@ def blocs(t): return [b for b in re.split(r"\n\s*\n", propre(t)) if b.strip()]
 
 
 def est_objet(k): return k[:4] in ("fig:", "tbl:")
-def cles(t, objets=False): return [k for m in CITE.finditer(t) for k in (x.strip()[1:] for x in m[2].split(";")) if est_objet(k) == objets]
+def cles(t, objets=False): return [k for m in CITE.finditer(t) for k in (x.strip()[1:] for x in m[2].split(";")) if est_objet(k) == objets and not k.startswith("stat:")]
 
 
 def objet(b):
@@ -307,26 +310,35 @@ def voit_lames(): return bool(app.config["OCULARIUM"]) and bool(g.lien["lames"] 
 def ancre(k): return re.sub(r"\W", "-", k)
 
 
+def poser_chiffres(t, lier=False):
+    """Remplace chaque [@stat:3.effet] par sa valeur ; lier : True, en HTML avec un lien vers le calcul ; None, en HTML sans lien ; False, en clair."""
+    def un_(m):
+        a = analyses(g.p["id"]).get(int(m[1])); v = a and a["R"]["chiffres"].get(m[2])
+        if v is None: return m[0]                                  # inconnu : rendre() le dira en rouge
+        return f'<a class="chiffre{" att" if a["perime"] else ""}" href="/p/{g.p["id"]}/stats/{a["n"]}" title="{"Les données ont changé depuis ce calcul" if a["perime"] else "Calculé, voir le détail"}">{escape(v)}</a>' if lier else str(escape(v)) if lier is None else v
+    return CHIFFRE.sub(un_, t)
+
+
 def rendre(t, num, largeur=None):
     """HTML du texte. largeur (en pixels) : pour l'export, images incluses dans le document et ramenées à cette largeur d'affichage, sans toucher au fichier."""
-    L = MOTS[g.p["langue"]]; appel = (FORME | json.loads(g.p["forme"]))["appel"]
+    lier = True if not largeur and not g.get("lien") and g.m["role"] != "lecteur" else None; L = MOTS[g.p["langue"]]; appel = (FORME | json.loads(g.p["forme"]))["appel"]
 
     def cite(m):
         ks = [k.strip()[1:] for k in m[2].split(";")]; bons = sorted(num[k] for k in ks if k in num and not est_objet(k)); O = [f"{L[k[0]][1]}\u00a0{num[k]}" for k in ks if k in num and est_objet(k)]; n = suite(bons)
         return ("" if appel == "exposant" and bons and not O else m[1]) + L["et"].join(O) + ((f'<sup class="cite">{n}</sup>' if appel == "exposant" else APPELS[appel].format(n)) if bons else "") + "".join(f'<span class="ko cite">[{k} : clé inconnue]</span>' for k in ks if k not in num)
 
     def poser(k, legende):
-        lib, h = f'<p class="legende">{f"""<a name="{ancre(k)}"></a>""" if largeur else ""}<b>{L[k[0]][0]} {num.get(k, "?")}.</b> {CITE.sub(cite, md.renderInline(legende)) or "<span class=ko>légende à écrire</span>"}</p>', ""
+        lib, h = f'<p class="legende">{f"""<a name="{ancre(k)}"></a>""" if largeur else ""}<b>{L[k[0]][0]} {num.get(k, "?")}.</b> {CITE.sub(cite, poser_chiffres(md.renderInline(legende), lier)) or "<span class=ko>légende à écrire</span>"}</p>', ""
         if k[0] == "t": return lib
         i = images(g.p["id"]).get(k[4:])
         if not i: return f'<p class="ko">[Image « {escape(k[4:])} » absente : ajoute-la dans Figures]</p>' + lib
         src = f"/p/{g.p['id']}/figure/{k[4:]}" if not largeur else f"data:image/{i['fichier'].rsplit('.')[-1]};base64," + base64.b64encode((dossier_images() / i["fichier"]).read_bytes()).decode()
         region = f'<p class="doux"><a href="{app.config["OCULARIUM"]}{escape(i["source"])}">région d’origine dans Ocularium</a></p>' if i["source"] and not largeur and voit_lames() else ""
-        return f'<p class="image"><img src="{src}" alt="{escape(legende)}"{f" width={min(largeur, i["largeur"])}" if largeur else ""}></p>' + lib + region
+        return f'<p class="image"><img src="{src}" alt="{escape(poser_chiffres(legende))}"{f" width={min(largeur, i["largeur"])}" if largeur else ""}></p>' + lib + region
     out, tas = [], []
     for b in blocs(t) + [None]:
         o = b and objet(b)
-        if (o or b is None) and tas: out.append(CITE.sub(cite, md.render("\n\n".join(tas)))); tas = []
+        if (o or b is None) and tas: out.append(CITE.sub(cite, poser_chiffres(md.render("\n\n".join(tas)), lier))); tas = []
         if o: out.append(poser(*o))
         elif b: tas.append(b)
     return Markup("".join(out))
@@ -443,6 +455,8 @@ def alertes(p):
             A.append(("ko", f"Référence {ref['etat']} citée : {ref['cle']}.", url + "/references"))
     for x in tirages(p["id"]):
         if x["perime"]: A.append(("att", f"Tableau « {x['cle']} » : les données « {x['nom']} » ont changé depuis.", f"{url}/donnees/{x['donnee']}"))
+    for a in analyses(p["id"]).values():
+        if a["perime"] and any(sert(a["n"], x["texte"]) for x in parties(p["id"])): A.append(("att", f"Calcul n° {a['n']} : les données « {a['nom']} » ont changé depuis.", f"{url}/stats/{a['n']}"))
     return sorted(A, key=lambda a: a[0] != "ko")
 
 
@@ -674,7 +688,7 @@ def voir_partie(pid, paid):
 
 @app.route("/p/<int:pid>/partie/<int:paid>/ecrire", methods=["GET", "POST"])
 def ecrire_partie(pid, paid):
-    projet(pid, "interne"); partie(pid, paid); pa = next(x for x in parties(pid) if x["id"] == paid); refs = dict(refs=[r["cle"] for r in q("SELECT cle FROM refs WHERE projet=? ORDER BY cle", pid)], objets=list({f["cle"]: f for f in figures_de(pid)}.values()), images=sorted(images(pid)))
+    projet(pid, "interne"); partie(pid, paid); pa = next(x for x in parties(pid) if x["id"] == paid); refs = dict(refs=[r["cle"] for r in q("SELECT cle FROM refs WHERE projet=? ORDER BY cle", pid)], objets=list({f["cle"]: f | {"legende": poser_chiffres(f["legende"])} for f in figures_de(pid)}.values()), images=sorted(images(pid)), chiffres=[(f"stat:{n}.{k}", f"{v} ({DITS.get(k, k)}, calcul n° {n})") for n, a in analyses(pid).items() for k, v in a["R"]["chiffres"].items()])
     if request.method == "GET":
         return page("ecrire.html", pa=pa, texte=pa["texte"], base=pa["n"], refs=refs, conflit=False)
     texte = propre(request.form.get("texte", ""))
@@ -917,7 +931,7 @@ def couples(pid):
     """Chaque (phrase, référence citée) du texte actuel, avec le verdict déjà rendu s'il porte sur la même phrase et le même article."""
     R = {r["cle"]: r | {"doi": (json.loads(r["csl"]).get("DOI") or "").strip()} for r in q("SELECT * FROM refs WHERE projet=?", pid)}; V = {(a["cle"], a["doi"], a["phrase"]): a for a in q("SELECT * FROM appuis WHERE projet=?", pid)}; out = {}
     for x in parties(pid):
-        for s, avant in phrases(x["texte"]):
+        for s, avant in phrases(poser_chiffres(x["texte"])):
             for k in cles(s):
                 if k in R: out.setdefault((k, s), dict(cle=k, phrase=s, avant=avant, doi=R[k]["doi"], etat=R[k]["etat"], partie=x["id"], titre=x["titre"], appui=V.get((k, R[k]["doi"], s))))
     return list(out.values())
@@ -1039,7 +1053,7 @@ def regler_figures(pid):
     return redirect(ici + "?ajoutee=" + cle)
 
 
-def ajouter_image(pid, octets, nomf, um=None, recette=None, source=None):
+def ajouter_image(pid, octets, nomf, um=None, recette=None, source=None, stat=None):
     """Clé de l'image rangée, ou None si ce n'est ni un PNG ni un JPEG. Le fichier d'origine n'est ni réduit ni recompressé."""
     try:
         with Image.open(io.BytesIO(octets)) as im: genre, (l, h) = im.format, im.size; im.verify()
@@ -1050,7 +1064,7 @@ def ajouter_image(pid, octets, nomf, um=None, recette=None, source=None):
     with seul():
         debut = re.sub(r"[^\w-]+", "-", simple(nomf).replace(" ", "-")).strip("-")[:40] or "image"; cle, n = debut, 1; prises = {r["cle"] for r in q("SELECT cle FROM images WHERE projet=?", pid)}
         while cle in prises: n += 1; cle = f"{debut}-{n}"
-        ecrire("INSERT INTO images(projet,cle,fichier,largeur,hauteur,quand,um_px,recette,source) VALUES(?,?,?,?,?,?,?,?,?)", pid, cle, fichier, l, h, maintenant(), um, recette, source); g.pop("images", None)
+        ecrire("INSERT INTO images(projet,cle,fichier,largeur,hauteur,quand,um_px,recette,source,stat) VALUES(?,?,?,?,?,?,?,?,?,?)", pid, cle, fichier, l, h, maintenant(), um, recette, source, stat); g.pop("images", None)
     return cle
 
 
@@ -1153,7 +1167,7 @@ def page_donnee(pid, did):
     projet(pid, *(["interne"] if request.method == "POST" else ["interne", "directeur", "relecteur"])); d = la_donnee(pid, did); ici = f"/p/{pid}/donnees/{did}"; souci = T = None; acte = champ("acte"); lisible = d["origine"] != "nominatif" and donnees.ext(urllib.parse.urlparse(d["lieu"]).path if d["origine"] == "adresse" else d["lieu"]) in donnees.TABLEAUX
     try:
         if acte == "retirer":
-            if q("SELECT 1 FROM tirages WHERE donnee=?", did) or q("SELECT 1 FROM donnees WHERE issu=?", did): raise donnees.Refus("Un tableau du manuscrit ou un autre jeu en dépend.")
+            if q("SELECT 1 FROM tirages WHERE donnee=?", did) or q("SELECT 1 FROM donnees WHERE issu=?", did) or q("SELECT 1 FROM analyses WHERE donnee=?", did): raise donnees.Refus("Un tableau du manuscrit, un calcul ou un autre jeu en dépend.")
             ecrire("DELETE FROM donnees WHERE id=?", did)
             if d["copie"] and not un("SELECT 1 FROM donnees WHERE copie=?", d["copie"]): (dossier_donnees() / d["copie"]).unlink(missing_ok=True)
             return redirect(f"/p/{pid}/donnees")
@@ -1347,7 +1361,7 @@ def produire(p, fmt):
                         z.writestr("donnees/" + n, o); S[d["id"]] = hashlib.sha256(o).hexdigest()
                     except (donnees.Refus, OSError) as e: restees.append(f"- {d['nom']} : {e if isinstance(e, donnees.Refus) else 'fichier illisible'}\n")
                 z.writestr("donnees/MANIFEST.tsv", manifeste(D, S))
-            z.writestr("imprimatur.json", json.dumps({"parties": empreintes([(x["titre"], x["texte"]) for x in P]), "donnees": S}))
+            z.writestr("imprimatur.json", json.dumps({"parties": empreintes([(x["titre"], x["texte"]) for x in P]), "donnees": S, "chiffres": {f"stat:{n}.{k}": v for n, a in analyses(pid).items() for k, v in a["R"]["chiffres"].items()}}))
             if shutil.which("soffice"): z.writestr("manuscrit.docx", document.convertir(travail(p, [(x["titre"], x["texte"]) for x in P]), "docx").getvalue())
             z.writestr("LISEZMOI.txt", LISEZMOI + ("\nRestées au service :\n" + "".join(restees) if restees else ""))
         return out.getvalue(), nomf
@@ -1359,7 +1373,7 @@ def produire(p, fmt):
     for x in P:
         titres.append((1, f"t{len(titres)}", x["titre"])); a = titres[-1][1]; corps.append((a, x["titre"], Markup(re.sub(r"<h([23])>(.*?)</h\1>", signet, rendre(x["texte"], num, large), flags=re.S)) if x["texte"] else None))
     if num and R: titres.append((1, "refs", "References" if p["langue"] == "en" else "Références"))
-    F = list({f["cle"]: f for f in figures_de(pid)}.values()); court = lambda f: Markup(re.sub(r"</?p>", "", rendre(titre_court(CITE.sub("", f["legende"])), num)))
+    F = list({f["cle"]: f for f in figures_de(pid)}.values()); court = lambda f: Markup(re.sub(r"</?p>", "", rendre(titre_court(CITE.sub("", poser_chiffres(f["legende"]))), num, large)))
     gabarit = render_template("export.html" if p["these"] else "export_article.html", p=p, s=s, fmt=fmt, auteur=interne()["nom"], P=corps, R=[vancouver(R[k]) for k in sorted((k for k in num if not est_objet(k)), key=num.get)], T=titres,
                               F=[(ancre(f["cle"]), f["n"], court(f)) for f in F if f["fig"]], B=[(ancre(f["cle"]), f["n"], court(f)) for f in F if not f["fig"]],
                               S=[x for x in liste_sigles(pid) if x["sens"] and not x["ignore"]], J=q("SELECT * FROM jury WHERE projet=? ORDER BY role='membre', id", pid))
@@ -1372,6 +1386,147 @@ def export(pid, fmt):
     if fmt not in ("docx", "pdf", "html", "zip"): abort(404)
     octets, nomf = produire(projet(pid, *(("interne", "directeur", "relecteur") if fmt == "zip" else ())), fmt)      # le zip porte des données : fermé à la lecture seule
     return send_file(io.BytesIO(octets), download_name=nomf, as_attachment=True)
+
+
+# --- statistiques : stats.py calcule ; ici on choisit, on garde la trace de chaque essai, on relie le texte au calcul
+DITS = {"n": "effectif", "effet": "effet", "ic": "intervalle à 95 %", "p": "p", "a": "premier groupe", "b": "second groupe", "na": "effectif du premier", "nb": "effectif du second", "rc": "rapport de cotes", "change": "cas qui changent", "ecartes": "cas incomplets", "accord": "cas d'accord", "accord_pc": "accord brut", "accord_ic": "intervalle de l'accord", "biais": "différence moyenne", "biais_ic": "intervalle de la différence", "inf": "limite basse", "sup": "limite haute",
+        "sens": "sensibilité", "spec": "spécificité", "vpp": "valeur prédictive positive", "vpn": "valeur prédictive négative", "malades": "cas atteints", "autres": "cas non atteints", "seuil": "seuil"} | {f"{k}_{x}": f"{'intervalle' if x == 'ic' else 'effectifs'} de {v}" for k, v in (("sens", "la sensibilité"), ("spec", "la spécificité"), ("vpp", "la VPP"), ("vpn", "la VPN")) for x in ("ic", "n")}
+
+
+def analyses(pid):
+    """{numéro: dernier passage de ce calcul}, avec les passages d'avant ; perime : les données ont changé depuis."""
+    if (vu := g.get("analyses")) and vu[0] == pid: return vu[1]
+    out = {}
+    for a in q("SELECT a.id, a.n, a.tour, a.donnee, a.sha, a.reglages, a.resultat, a.critere, a.par, a.quand, a.figure IS NOT NULL dessin, d.nom, d.sha actuel FROM analyses a JOIN donnees d ON d.id=a.donnee WHERE a.projet=? ORDER BY a.n, a.tour", pid):
+        v = out.get(a["n"]); out[a["n"]] = a | {"D": json.loads(a["reglages"]), "R": json.loads(a["resultat"]), "perime": a["sha"] != a["actuel"], "passes": v["passes"] + [v] if v else []}
+    g.analyses = (pid, out); return out
+
+
+def sert(n, t): return f"[@stat:{n}." in t or f"{{#tbl:stat-{n}}}" in t
+def lisible(d): return d["origine"] != "nominatif" and donnees.ext(urllib.parse.urlparse(d["lieu"]).path if d["origine"] == "adresse" else d["lieu"]) in donnees.TABLEAUX
+
+
+COLONNES = ("groupe", "mesure", "a", "b", "reference", "patient")
+
+
+def reglages(F):
+    """Ce qui a été choisi dans le formulaire ; stats.py vérifie que cela a un sens."""
+    D = {k: v for k in ("question", "feuille", "unite", "resume", "test", "ref", "valeur", "ordre", "malade", "positif", "sens", "seuil") if (v := F.get(k, "").strip()[:300])} | {k: v for k in (*(stats.ROLES.get(F.get("question")) or ("groupe",)), "patient") if (v := F.get(k, None, int)) is not None}
+    if D.get("question") == "decrire": D["colonnes"] = F.getlist("colonnes", int)[:40]
+    if D.get("unite") != "plusieurs": D.pop("patient", 0); D.pop("resume", 0)
+    return D
+
+
+def tables(d):
+    if not lisible(d): raise donnees.Refus("Ce jeu n’est pas un tableau qu’Imprimatur sait lire.")
+    o = octets_de(d)
+    if d["sha"] != hashlib.sha256(o).hexdigest(): raise donnees.Refus("Les données ont changé : adopte d’abord la nouvelle version, dans leur fiche.")
+    return donnees.sain(o, d["lieu"])
+
+
+def compter(d, D):
+    """(réglages complets, résultat, figure). Hors de toute transaction : cela peut prendre quelques secondes."""
+    T = tables(d); f = D.get("feuille", "")
+    if f not in T: raise donnees.Refus(f"La feuille « {f} » n’est plus dans le fichier.")
+    C, L = T[f]
+
+    def place(i, nom):      # refait sur un fichier neuf : la colonne se retrouve par son nom, elle a pu bouger
+        if i < len(C) and C[i] == nom: return i
+        if C.count(nom) != 1: raise donnees.Refus(f"La colonne « {nom} » n’est plus dans le fichier : fais un nouveau calcul.")
+        return C.index(nom)
+    chaque = lambda f, v, *w: [f(*x) for x in zip(v, *w)] if isinstance(v, list) else f(v, *w); D = D | {k: chaque(place, D[k], nom) for k, nom in D.get("entetes", {}).items()}
+    R, fig = stats.calculer(C, L, D, g.p["langue"]); return D | R.pop("options") | {"test": R["test"], "entetes": {k: chaque(lambda i: C[i], D[k]) for k in ("colonnes", *COLONNES) if k in D}}, R, fig
+
+
+def inscrire(d, D, R, fig, critere=None, n=None):
+    """Au journal ; rend le numéro. Le même calcul sur les mêmes données n'est pas compté deux fois. n : c'est ce calcul-là, refait."""
+    pid = g.p["id"]
+    with seul():
+        g.pop("analyses", None); A = analyses(pid)
+        if n is None:
+            if deja := next((a["n"] for a in A.values() if a["donnee"] == d["id"] and a["sha"] == d["sha"] and a["D"] == D), None): return deja
+            if critere and (pris := next((a["n"] for a in A.values() if a["critere"] == critere), None)): raise donnees.Refus(f"Le critère principal a déjà son calcul, le n° {pris}. Celui-ci est secondaire.")
+        elif A[n]["sha"] == d["sha"]: return n      # double clic : déjà refait
+        n = n or max(A, default=0) + 1; v = A.get(n); k = dict(projet=pid, n=n, tour=v["tour"] + 1 if v else 1, donnee=d["id"], sha=d["sha"], reglages=json.dumps(D, ensure_ascii=False), resultat=json.dumps(R, ensure_ascii=False), figure=fig, critere=v["critere"] if v else critere, par=g.m["nom"], quand=maintenant())
+        ecrire(f"INSERT INTO analyses({','.join(k)}) VALUES({','.join('?' * len(k))})", *k.values()); g.pop("analyses", None)
+    return n
+
+
+@app.route("/p/<int:pid>/stats", methods=["GET", "POST"])
+def page_stats(pid):
+    projet(pid, *(["interne", "directeur"] if request.method == "POST" else ["interne", "directeur", "relecteur"]))
+    if request.method == "POST":
+        if not (t := champ("critere")): abort(400)
+        ecrire("INSERT INTO criteres(projet,texte,par,quand) VALUES(?,?,?,?)", pid, t[:400], g.m["nom"], maintenant()); return redirect(f"/p/{pid}/stats")
+    A = analyses(pid); K = q("SELECT * FROM criteres WHERE projet=? ORDER BY id DESC", pid); tests = sum("p" in a["R"]["brut"] for a in A.values())
+    for k in K: k["avant"] = sum(min([a, *a["passes"]], key=lambda x: x["tour"])["quand"] < k["quand"] for a in A.values())
+    return page("stats.html", "stats", A=sorted(A.values(), key=lambda a: -a["n"]), K=K, tests=tests, hasard=round(100 * (1 - .95 ** tests)), J=[d for d in q("SELECT * FROM donnees WHERE projet=? ORDER BY id", pid) if lisible(d)], Q=stats.QUESTIONS, LIB=stats.LIBELLES, dans={n: [x["titre"] for x in parties(pid) if sert(n, x["texte"]) or f"(fig:stat-{n})" in x["texte"]] for n in A})
+
+
+@app.route("/p/<int:pid>/donnees/<int:did>/stats", methods=["GET", "POST"])
+def faire_stats(pid, did):
+    projet(pid, "interne"); d = la_donnee(pid, did); D = reglages(request.form if request.method == "POST" else request.args); K = un("SELECT * FROM criteres WHERE projet=? ORDER BY id DESC LIMIT 1", pid); T, prop, souci = {}, None, None
+    try:
+        T = tables(d); D["feuille"] = D.get("feuille") or next(iter(T))
+        if D["feuille"] not in T or D.get("question", "decrire") not in stats.QUESTIONS: abort(400)
+        if request.method == "POST": return redirect(f"/p/{pid}/stats/{inscrire(d, *compter(d, D), K['id'] if K and champ('principal') else None)}")
+        if "unite" in D: prop = stats.proposer(*T[D["feuille"]], D)
+    except donnees.Refus as e: souci = str(e)
+    pris = K and next((a["n"] for a in analyses(pid).values() if a["critere"] == K["id"]), None)
+    return page("stats_faire.html", "stats", d=d, D=D, T=T, C=T.get(D.get("feuille"), [[], []])[0], prop=prop, souci=souci, Q=stats.QUESTIONS, LIB=stats.LIBELLES, K=K, pris=pris, code=400 if souci and request.method == "POST" else 200)
+
+
+@app.route("/p/<int:pid>/stats/<int:n>", methods=["GET", "POST"])
+def page_analyse(pid, n):
+    projet(pid, *(["interne"] if request.method == "POST" else ["interne", "directeur", "relecteur"])); a = analyses(pid).get(n) or abort(404); R = a["R"]; ici = f"/p/{pid}/stats/{n}"; souci = None; quoi = champ("quoi"); lie = lambda t: re.sub(r"⟦(\w+)⟧", lambda m: f"[@stat:{n}.{m[1]}]", t)
+    try:
+        if champ("acte") == "refaire" and a["perime"]:
+            d = la_donnee(pid, a["donnee"]); neuf = compter(d, a["D"])
+            with seul(): inscrire(d, *neuf, n=n); vieux = refaire_objets(pid, analyses(pid)[n])
+            if vieux and not un("SELECT 1 FROM images WHERE fichier=?", vieux): (dossier_images() / vieux).unlink(missing_ok=True)      # une fois la base validée
+            return redirect(ici)
+        if quoi in ("resultat", "methode", "tableau", "figure"):
+            with seul():
+                partie(pid, paid := request.form.get("partie", 0, int)); g.pop("parties", None); tous = "\n\n".join(x["texte"] for x in parties(pid)); x = next(x for x in parties(pid) if x["id"] == paid)
+                if quoi == "tableau":
+                    if f"{{#tbl:stat-{n}}}" in tous: raise donnees.Refus("Ce tableau est déjà dans le texte.")
+                    b = f"Table: {lie(R['legende'])} {{#tbl:stat-{n}}}\n\n{R['tableau']}"
+                elif quoi == "figure":
+                    if not a["dessin"]: raise donnees.Refus("Ce calcul n’a pas de figure.")
+                    cle = (un("SELECT cle FROM images WHERE projet=? AND stat=?", pid, n) or {}).get("cle") or ajouter_image(pid, dessin(a), f"stat-{n}", stat=n) or abort(409); b = f"![{lie(R['legende_figure'])}](fig:{cle})"
+                    if f"(fig:{cle})" in tous: raise donnees.Refus("Cette figure est déjà dans le texte.")
+                else: b = lie(R[quoi])
+                ecrire("INSERT INTO versions(partie,n,texte,par,quand,note) VALUES(?,?,?,?,?,?)", paid, x["n"] + 1, propre(f"{x['texte']}\n\n{b}"), g.m["id"], maintenant(), f"Calcul n° {n} : {dict(resultat='phrase', methode='méthode', tableau='tableau', figure='figure')[quoi]}")
+            return redirect(f"/p/{pid}/partie/{paid}#p{len(blocs(x['texte']))}")
+        if request.method == "POST": abort(400)
+    except donnees.Refus as e: souci = str(e)
+    except sqlite3.IntegrityError: souci = "La partie vient d'être enregistrée ailleurs. Recommence."
+    voir = lambda t: Markup(re.sub(r"⟦(\w+)⟧", lambda m: f"<b>{escape(R['chiffres'].get(m[1], '?'))}</b>", str(escape(t)))); devine = lambda motif: next((x["id"] for x in parties(pid) if re.search(motif, simple(x["titre"]))), None)
+    return page("analyse.html", "stats", a=a, R=R, voir=voir, voir_ancien=lambda v: " ; ".join(v["R"]["chiffres"][k] for k in ("effet", "ic", "p") if k in v["R"]["chiffres"]) or f"n = {v['R']['chiffres']['n']}", P=parties(pid), par_defaut={"resultat": devine("result"), "tableau": devine("result"), "figure": devine("result"), "methode": devine("method")}, tableau=Markup(md.render(R["tableau"])), souci=souci, Q=stats.QUESTIONS, LIB=stats.LIBELLES, DITS=DITS,
+                K=un("SELECT * FROM criteres WHERE id=?", a["critere"]) if a["critere"] else None, dans=[x for x in parties(pid) if sert(n, x["texte"]) or f"(fig:stat-{n})" in x["texte"]], code=409 if souci else 200)
+
+
+def dessin(a): return bd().execute("SELECT figure FROM analyses WHERE id=?", (a["id"],)).fetchone()[0]
+
+
+def refaire_objets(pid, a):
+    """Le tableau et la figure d'un calcul refait suivent, dans le texte ; les phrases, reliées, suivent d'elles-mêmes. Rend l'ancien fichier de la figure."""
+    n, R, vieux = a["n"], a["R"], None
+    if (i := un("SELECT * FROM images WHERE projet=? AND stat=?", pid, n)) and a["dessin"]:
+        o = dessin(a); f = f"{hashlib.sha256(o).hexdigest()[:24]}.png"; poser(dossier_images() / f, o)
+        with Image.open(io.BytesIO(o)) as im: ecrire("UPDATE images SET fichier=?, largeur=?, hauteur=?, quand=? WHERE id=?", f, *im.size, maintenant(), i["id"])
+        vieux = i["fichier"] if i["fichier"] != f else None
+    g.pop("parties", None)
+    for x in parties(pid):
+        neuf, k = re.subn(rf"(\{{#tbl:stat-{n}\}}[^\n]*\n+)(?:\|[^\n]*(?:\n|$))+", lambda m: m[1] + R["tableau"] + "\n", x["texte"], count=1)
+        if k and propre(neuf) != x["texte"]: ecrire("INSERT INTO versions(partie,n,texte,par,quand,note) VALUES(?,?,?,?,?,?)", x["id"], x["n"] + 1, propre(neuf), g.m["id"], maintenant(), f"Calcul n° {n} refait : tableau mis à jour")
+    return vieux
+
+
+@app.route("/p/<int:pid>/stats/<int:n>/figure")
+def figure_analyse(pid, n):
+    projet(pid, "interne", "directeur", "relecteur"); a = analyses(pid).get(n) or abort(404)
+    return send_file(io.BytesIO(dessin(a) or abort(404)), mimetype="image/png", max_age=0)
 
 
 # --- gestion : nouveau manuscrit, propriétés, archives
@@ -1423,7 +1578,7 @@ def verser(pid, mid, doc):
 # --- travailler ailleurs : le zip emporté, puis repris
 LISEZMOI = """Dossier de travail tiré d'Imprimatur.
 
-manuscrit.docx   à modifier dans Word. Garde le style « Titre 1 » des parties et ce qui est entre crochets : [@cle] appelle une référence, [fig:cle] légende une figure.
+manuscrit.docx   à modifier dans Word. Garde le style « Titre 1 » des parties et ce qui est entre crochets : [@cle] appelle une référence, [@stat:3.effet] un chiffre calculé, [fig:cle] légende une figure.
 manuscrit.md     le même texte en Markdown, si tu préfères. Ne modifie que l'un des deux.
 figures/         les images, en pleine résolution. Une image nouvelle peut se coller dans Word ; pour la pleine résolution, ajoute-la plutôt dans Figures.
 donnees/         les données traitées. Garde le numéro au début du nom ; un fichier ajouté ici sera proposé comme donnée nouvelle.
@@ -1448,7 +1603,7 @@ def travail(p, P, reperes=False):
         vue = f'<p><img src="data:image/{i["fichier"].rsplit(".")[-1]};base64,{base64.b64encode((dossier_images() / i["fichier"]).read_bytes()).decode()}" width="{min(large, i["largeur"])}"></p>' if i else ""
         return (f"<p>§{n}§</p>" if reperes else "") + vue + (f"<p>[{o[0]}] {md.renderInline(o[1])}</p>" if o else md.render(b))
     corps = "".join(f"<h1>{escape(ti)}</h1>" + "".join(bloc(n, b) for n, b in enumerate(blocs(t))) for ti, t in P)
-    return render_template("travail.html", p=p, s=s, corps=Markup(corps), E=json.dumps(empreintes(P)), R=[(r["cle"], vancouver(json.loads(r["csl"]))) for r in R], MEMOIRE=retour.MEMOIRE, reperes=reperes)
+    return render_template("travail.html", p=p, s=s, corps=Markup(corps), E=json.dumps(empreintes(P)), R=[(r["cle"], vancouver(json.loads(r["csl"]))) for r in R], CH=[(f"stat:{n}.{k}", v) for n, a in analyses(p["id"]).items() for k, v in a["R"]["chiffres"].items() if not reperes], MEMOIRE=retour.MEMOIRE, reperes=reperes)
 
 
 def comparer(p, nomf, octets):
@@ -1581,7 +1736,7 @@ def nouveau():
     refaire = lambda s: libre("nouveau.html", 400, ROLES=ROLES, souci=s, F=request.form)
     doc = None; f = request.files.get("fichier")
     if f and f.filename:
-        try: o = f.read(); doc = importer.lire_zip(o, cle_libre) if o[:2] == b"PK" else importer.lire(o.decode("utf-8"), None, None, cle_libre)
+        try: o = f.read(); doc = importer.lire_zip(o, cle_libre, neuf=True) if o[:2] == b"PK" else importer.lire(o.decode("utf-8"), None, None, cle_libre)
         except Exception: return refaire("Fichier illisible : il faut un Markdown (.md) ou un zip exporté d'Imprimatur.")
         langue = doc["langue"]
     titre_ = champ("titre") or (doc or {}).get("titre"); limite = visee = ""
@@ -1799,7 +1954,7 @@ def regler_permis(pid):
 def dossier(pid):
     """Couverture, résumé et jury. Le formulaire officiel du permis reste celui de la faculté : l'outil ne l'imite pas."""
     p = projet(pid); texte, mc = resume_de(parties(pid))
-    return send_file(document.convertir(render_template("dossier.html", p=p, s=style(p), auteur=interne()["nom"], resume=rendre(texte, {}), mc=mc, J=q("SELECT * FROM jury WHERE projet=? ORDER BY role='membre', id", pid)), "docx"), download_name="dossier-permis-d-imprimer.docx", as_attachment=True)
+    return send_file(document.convertir(render_template("dossier.html", p=p, s=style(p), auteur=interne()["nom"], resume=rendre(texte, {}, 600), mc=mc, J=q("SELECT * FROM jury WHERE projet=? ORDER BY role='membre', id", pid)), "docx"), download_name="dossier-permis-d-imprimer.docx", as_attachment=True)
 
 
 # --- IA : lecture du guide de la faculté, journal

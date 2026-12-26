@@ -12,6 +12,7 @@ Suivi de thèse et d'article pour un service : écrire, relire, tenir les délai
 - **Sigles** relevés dans le texte : jamais développé, développé trop tard ou deux fois.
 - **Calendrier** à rebours depuis la fin de la phase 2, avec alertes et marge estimée.
 - **Références** : import et synchronisation Zotero (lecture seule), contrôle de l'existence, des rétractations et des écarts chez Crossref. Avec un modèle local, la page « Ce que disent les articles cités » compare chaque phrase à l'article qu'elle cite (article entier s'il est en accès libre, sinon résumé) : autre sujet, ne le dit pas, pas vérifiable, soutient. Le passage montré est retrouvé mot pour mot dans l'article par le code, et une personne tranche.
+- **Statistiques** : on choisit une question sur un jeu de données, l'outil propose le test et dit pourquoi, puis calcule. Du calcul classique, jamais une IA. Voir [Statistiques](#statistiques).
 - **IA locale** : elle lit le guide de la faculté et propose délais et mise en forme, chaque règle avec sa phrase, vérifiée mot pour mot par le code. Une personne retient ou écarte ; l'usage est au journal. Elle n'écrit pas dans le manuscrit.
 - **Permis d'imprimer** : le bouton s'ouvre quand toutes les conditions sont remplies.
 - **Export** Word, PDF et HTML : couverture, jury, sommaire, table des figures, table des tableaux et liste des abréviations se font seuls, avec les vrais numéros de page ; ou un dossier Markdown, images et références, lisible par pandoc et par « Nouveau manuscrit ».
@@ -34,6 +35,17 @@ Une fiche par jeu : brut ou traité, d'où il vient, taille, empreinte SHA-256, 
 
 Un petit jeu devient un tableau du manuscrit ; si les données changent, le tableau est signalé et se refait d'un geste. L'export en archive porte un manifeste, et la page propose un brouillon de « Data availability ». Un fichier dont une colonne ressemble à un nom, une date de naissance, un numéro de dossier ou d'examen est refusé : c'est un garde-fou, pas une garantie.
 
+## Statistiques
+
+Cinq questions : décrire une population, comparer deux groupes, comparer deux mesures chez les mêmes patients, mesurer l'accord entre deux lecteurs, juger un test ou un score face à la vérité. Le résultat donne l'effet, son intervalle à 95 %, p, les effectifs et les données manquantes, avec une figure, un tableau et la phrase de « Matériel et méthodes ».
+
+- **Une ligne, c'est un patient ?** La question est posée à chaque fois. Si un patient revient sur plusieurs lignes, il compte pour un : ses lignes sont résumées, ou l'intervalle est calculé par tirage de patients entiers.
+- **Le critère principal se déclare d'abord**, daté. Tous les essais restent au journal, visible du directeur et des relecteurs, avec la probabilité d'avoir trouvé quelque chose par hasard.
+- **Les chiffres sont reliés au texte** : `[@stat:3.effet]` affiche la valeur du calcul n° 3. Si les données changent, le manuscrit le signale ; « Refaire » met à jour les phrases, le tableau et la figure.
+- Un jeu nominatif n'est jamais ouvert, donc jamais calculé.
+
+Tests : t de Welch, Mann-Whitney avec Hodges-Lehmann, t apparié, Wilcoxon, chi², Fisher, McNemar, kappa simple ou pondéré, coefficient de corrélation intraclasse ICC(A,1), Bland-Altman, sensibilité, spécificité, valeurs prédictives, courbe ROC avec l'intervalle de DeLong.
+
 ## Lames, photos, radios
 
 Relié à Ocularium, une visionneuse à part (pas encore publiée), Imprimatur lui sert de porte et de source : une seule connexion pour les deux, et « Voir dans Ocularium » sur chaque jeu qui contient des images. Rien n'est copié : la visionneuse demande à chaque page ce que le compte a le droit de voir. Une région qu'on y choisit revient en figure du manuscrit, avec ses µm par pixel et un lien vers sa place sur la lame. Les données nominatives ne lui sont jamais transmises.
@@ -55,6 +67,7 @@ Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien 
     python app.py --admin "Prénom Nom"     # crée ton compte et affiche son lien d'activation
     python app.py                          # http://127.0.0.1:5103 ; --sans-totp : mot de passe seul
     python test_imprimatur.py              # tout est fabriqué, rien ne sort ; --sans-soffice sans LibreOffice
+    python test_stats.py                   # les statistiques, comparées à R ; test_stats.R refait les valeurs de R
     python test_solidite.py                # droits, concurrence, interruption, Word, exports ; un nom pour une seule famille
 
 `--auth-db auth.db`, facultatif : les administrateurs d'un autre site entrent avec leur mot de passe et leur TOTP, table `users(username, password, salt, role, active, totp_secret)`. Un administrateur peut jouer chaque rôle de la thèse fictive.
@@ -72,6 +85,8 @@ Pas de données de patient ici : ni dans le texte, ni sur les images.
 **Word n'est repris qu'en partie.** Reviennent : titres, paragraphes, gras, italique, exposants, indices, listes, tableaux, images collées. Ne reviennent pas : notes de bas de page et de fin, équations, zones de texte, graphiques, objets incorporés, en-têtes, couleurs, soulignés, mise en page. La page le dit avant de déposer le fichier, puis liste ce que ce Word-là contient et qui ne sera pas repris, avec le texte de chaque note ou équation. Essayé avec des fichiers de LibreOffice et des fichiers fabriqués comme Word les écrit, pas encore avec Microsoft Word lui-même. Le manuscrit lui-même n'a ni notes de bas de page ni équations.
 
 **La lecture des articles cités se trompe, dans les deux sens.** Elle montre où regarder et ne remplace pas la lecture. Mesure du 26/12/2026 avec Qwen4-35B sur SciFact, un banc public où des chercheurs ont jugé des affirmations face à un résumé, sur des couples jamais vus pendant le réglage : 95 verdicts justes sur 110 en anglais, 83 sur 96 avec les phrases traduites en français. En anglais, 2 citations fautives sur 60 passent pour bonnes et 3 bonnes sur 30 sont signalées à tort ; les 20 articles sans rapport sont tous repérés. Pas mesuré : les articles entiers, où le modèle peut manquer un passage. Sans DOI, rien n'est lu ; sans résumé ni article libre chez Europe PMC (livres, conférences d'informatique), le verdict est « pas vérifiable ».
+
+**Les statistiques couvrent les cas simples.** Deux groupes, deux lecteurs, 20 000 lignes. Pas de survie, de régression, de modèle mixte, de comparaison de trois groupes ou plus, de calcul d'effectif ni de correction pour tests multiples : c'est le travail d'un biostatisticien. 65 valeurs sont comparées à celles de R 4.5 sur des données fabriquées ; les intervalles par tirage de patients ne le sont pas, ils sont seulement vérifiés par simulation. L'outil propose un test, il ne juge ni la question ni la qualité des données.
 
 Les délais livrés viennent du guide de Besançon (2025) ; ils se changent dans la page. Les mails ne partent que vers une seule adresse d'essai (`--mail-a`). Pas encore là : commentaires de l'IA sur le texte.
 
