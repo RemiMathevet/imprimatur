@@ -409,7 +409,7 @@ class Faux(http.server.BaseHTTPRequestHandler):
         if f == "presse" and len(recu) < 3: return self.rendre(429, b"{}", Retry_After="1")
         if f == "presse": return dit(r)
         self.rendre(f, json.dumps({"error": {"message": "Incorrect API key provided: " + CLE}}).encode())
-srv_ = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Faux); threading.Thread(target=srv_.serve_forever, daemon=True).start(); base_ = f"http://127.0.0.1:{srv_.server_port}"; secret = A.reglage_ia()
+srv_ = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Faux); threading.Thread(target=srv_.serve_forever, daemon=True).start(); base_ = f"http://127.0.0.1:{srv_.server_port}"; secret = A.reglage("ia")
 def regle(**k): recu.clear(); return (r := I.poster("/parametres/ia", **({"acte": "garder", "adresse": base_, "modele": "grand", "cle": ""} | k))).status_code, r.get_data(as_text=True)
 cd_, h = regle(cle=CLE); assert cd_ == 200 and "retrouve la bonne phrase" in h and CLE not in h and "…cdef" in h and "dans le service" in h and recu[0][:2] == ("/v1/chat/completions", "Bearer " + CLE) and recu[0][2]["model"] == "grand" and len(recu) == 1, h[-3000:]
 assert secret.stat().st_mode & 0o777 == 0o600 and CLE not in "\n".join(con.iterdump()) and not any(CLE.encode() in I.lire(f"/p/1{u}").data for u in ("", "/ia", "/appuis", "/export.zip")) and CLE not in I.lire("/parametres").get_data(as_text=True)

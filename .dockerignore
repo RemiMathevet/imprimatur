@@ -1,0 +1,16 @@
+*.db
+*.db-*
+figures/
+publis.json
+demo-prive/
+secret.key
+liaison.key
+ia.json*
+donnees/
+sauvegardes/
+__pycache__/
+.git
+.github
+.env
+certificats/
+courrier.json*

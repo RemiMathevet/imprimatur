@@ -1,0 +1,69 @@
+# Installer Imprimatur dans un service
+
+Un serveur, une commande, trois réglages. `./test_installation.sh` suit cette page pour de vrai sur des ports à part, puis efface tout.
+
+## Ce qu'il faut
+
+- Une machine Linux allumée en permanence : 4 Go de mémoire, 5 Go de disque pour le logiciel, le reste pour les figures et les données.
+- [Docker](https://docs.docker.com/engine/install/) 25 ou plus, avec Compose, par le dépôt officiel. Le paquet snap d'Ubuntu peut marcher, mais il ne voit que les dossiers personnels et refuse parfois d'arrêter ses conteneurs.
+- Un nom qui mène à cette machine, par exemple `theses.mon-chu.fr`, à demander à l'informatique.
+- Un dossier de sauvegarde, sur un autre disque ou un partage réseau.
+
+Internet sert à construire l'image, puis à vérifier les DOI et à lire les articles libres. Sans lui, le reste marche. Machine sans internet : construire ailleurs, `docker save imprimatur caddy:2-alpine | gzip > images.tgz`, puis `docker load < images.tgz` ici et `--no-build` à la place de `--build`.
+
+## Installer
+
+    git clone https://github.com/RemiMathevet/imprimatur && cd imprimatur
+    cp .env.exemple .env && mkdir -p certificats  # puis remplir HOTE, SAUVEGARDE et TLS
+    sudo mkdir -p /mnt/sauvegarde/imprimatur && sudo chown 1000:1000 /mnt/sauvegarde/imprimatur
+    docker compose up -d --build --wait
+    docker compose exec imprimatur python app.py --admin "Prénom Nom"
+
+La dernière commande affiche un lien, valable sept jours et une seule fois : la première personne y choisit son mail et son mot de passe. Elle crée les autres comptes dans « Paramètres », « Comptes », et transmet à chaque personne son lien.
+
+**Le certificat**, dans `.env` : `internal` pour commencer. Le navigateur avertit tant que l'autorité fabriquée ici n'est pas installée sur les postes ; elle se copie avec `docker compose cp https:/data/caddy/pki/authorities/local/root.crt .`. Avec un certificat de l'informatique, déposer les deux fichiers dans `certificats/` et indiquer leurs noms.
+
+## Régler, dans « Paramètres »
+
+- **Mails** : le serveur SMTP du service, son port, une adresse d'expédition. Un essai part aussitôt. Chaque personne reçoit alors ses mails à l'adresse de son compte, dix par jour au plus. Sans serveur, ils s'écrivent dans la page et ne partent pas.
+- **Sauvegarde** : rien à faire, seulement à regarder. La page d'accueil prévient l'administrateur si la dernière copie a plus de deux jours ou a échoué.
+- **IA**, facultatif : voir le [README](README.md#ia).
+
+## Sauvegarde et retour en arrière
+
+Chaque nuit après 2 h 30, la base, les figures et les données déposées sont copiées dans `SAUVEGARDE`. Les 14 dernières copies de la base restent, puis une par mois pendant un an. Un fichier n'est copié qu'une fois. Ces copies contiennent les manuscrits et les comptes, en clair : le dossier doit rester fermé.
+
+    docker compose exec imprimatur python sauvegarde.py verifier /sauvegarde      # relit la dernière copie et chaque fichier
+
+Revenir à la dernière copie, ou à une autre en ajoutant son nom (`2026-12-26_02h30`) :
+
+    docker compose stop imprimatur
+    docker compose run --rm imprimatur python sauvegarde.py revenir /sauvegarde /donnees/imprimatur.db
+    docker compose start imprimatur
+
+La base remplacée est gardée à côté, sous le nom `imprimatur_avant_retour_….db`. Sur une machine neuve : installer, puis ces trois commandes. Les mots de passe des personnes reviennent avec la base ; chacun se reconnecte. La clé d'IA et le mot de passe des mails n'y sont pas : à redonner.
+
+## Mettre à jour
+
+« Copier maintenant » dans « Paramètres », puis :
+
+    git pull && docker compose up -d --build --wait
+
+La base se met à jour seule. Une version plus ancienne ne relit pas une base mise à jour : pour reculer, reprendre l'ancienne version du logiciel et la copie faite avant.
+
+## Sans Docker
+
+Python 3.12, LibreOffice Writer et poppler-utils, puis `pip install -r requirements.txt`, sous un compte qui ne sert qu'à cela :
+
+    [Service]
+    User=imprimatur
+    UMask=0077
+    KillMode=mixed
+    Restart=on-failure
+    ExecStart=/srv/imprimatur/venv/bin/python /srv/imprimatur/app.py --db /srv/imprimatur/donnees/imprimatur.db --hote theses.mon-chu.fr --derriere-proxy --sauvegarde /mnt/sauvegarde/imprimatur
+
+Le service écoute sur `127.0.0.1:5103` ; mettre devant un proxy HTTPS qui transmet `Host` et `X-Forwarded-For`.
+
+## Avant d'ouvrir
+
+Pas de données de patient dans les manuscrits, les figures ou les données déposées. Les comptes portent des noms et des mails professionnels : prévenir le délégué à la protection des données. La liste de [ce qui sort de la machine](README.md#ce-qui-sort-de-la-machine) est dans le README.

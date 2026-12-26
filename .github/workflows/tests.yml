@@ -14,22 +14,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partie: [test_imprimatur.py, test_stats.py, test_solidite.py droits, test_solidite.py concurrence, test_solidite.py interruption, test_solidite.py word, test_solidite.py exports]
+        partie: [test_imprimatur.py, test_stats.py, test_sauvegarde.py, test_solidite.py droits, test_solidite.py concurrence, test_solidite.py interruption, test_solidite.py word, test_solidite.py exports]
     name: ${{ matrix.partie }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with: {python-version: "3.12", cache: pip}
-      - if: ${{ !contains(matrix.partie, 'stats') && !contains(matrix.partie, 'droits') && !contains(matrix.partie, 'concurrence') && !contains(matrix.partie, 'interruption') }}
+      - if: ${{ !contains(matrix.partie, 'stats') && !contains(matrix.partie, 'sauvegarde') && !contains(matrix.partie, 'droits') && !contains(matrix.partie, 'concurrence') && !contains(matrix.partie, 'interruption') }}
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libreoffice-writer-nogui poppler-utils fonts-liberation fonts-dejavu-core
       - run: pip install -r requirements.txt
       - run: python ${{ matrix.partie }}
 
-  # l'image de la démonstration, avec un LibreOffice plus récent : elle se construit, et tout y passe sans réseau
+  # l'image, avec un LibreOffice plus récent : elle se construit, et tout y passe sans réseau
   image:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - run: docker build -f demo/Dockerfile -t imprimatur .
-      - run: docker run --rm --network none imprimatur sh -c "python test_imprimatur.py && python test_stats.py && python test_solidite.py"
+      - run: docker build -t imprimatur .
+      - run: docker run --rm --network none imprimatur sh -c "python test_imprimatur.py && python test_stats.py && python test_sauvegarde.py && python test_solidite.py"
+      - run: ./test_installation.sh          # INSTALLER.md, suivi pour de vrai

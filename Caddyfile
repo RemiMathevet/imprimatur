@@ -1,0 +1,5 @@
+# HOTE et TLS viennent de .env
+{$HOTE} {
+	tls {$TLS}
+	reverse_proxy imprimatur:5103
+}

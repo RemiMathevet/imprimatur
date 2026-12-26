@@ -1,0 +1,38 @@
+# Imprimatur pour un service. Marche à suivre : INSTALLER.md. Les réglages sont dans le fichier .env, à côté.
+name: imprimatur
+services:
+  imprimatur:
+    build: .
+    image: imprimatur
+    restart: unless-stopped
+    command: python app.py --ecoute 0.0.0.0 --derriere-proxy --sauvegarde /sauvegarde ${OPTIONS:-}
+    environment: {TZ: "${FUSEAU:-Europe/Paris}", IMPRIMATUR_HOTE: "${HOTE:?à écrire dans .env}"}
+    volumes:
+      - donnees:/donnees
+      - "${SAUVEGARDE:?à écrire dans .env}:/sauvegarde"
+    # Rien d'autre à écrire que les données, la sauvegarde et un dossier temporaire en mémoire ; aucun privilège.
+    read_only: true
+    tmpfs: ["/tmp:size=1g"]
+    cap_drop: [ALL]
+    init: true
+    mem_limit: 3g
+    pids_limit: 400
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5103/connexion', timeout=5)"]
+      interval: 1m
+      start_period: 1m
+      start_interval: 2s
+
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: {imprimatur: {condition: service_healthy}}
+    ports: ["${PORT_HTTP:-80}:80", "${PORT_HTTPS:-443}:443"]
+    environment: {HOTE: "${HOTE}", TLS: "${TLS:-internal}"}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certificats:/certificats:ro
+      - caddy:/data
+
+volumes: {donnees: {}, caddy: {}}

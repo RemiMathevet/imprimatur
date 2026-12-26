@@ -25,7 +25,7 @@ GENS = {"i": "camille", "d": "dominique", "r": "alex", "l": "lou", "s": "poste",
 
 
 def monde(fin=False):
-    d = Path(tempfile.mkdtemp(prefix="imprimatur-")); base = d / "t.db"; A.app.config.update(DB=str(base), AUTH_DB=None, SANS_TOTP=True, MAGOS=None, MAIL_SCRIPT=None)
+    d = Path(tempfile.mkdtemp(prefix="imprimatur-")); base = d / "t.db"; A.app.config.update(DB=str(base), AUTH_DB=None, SANS_TOTP=True, MAGOS=None, MAIL_SCRIPT=None, SAUVEGARDE=None)
     con = A.ouvrir(base); maquette.semer(con, fin)
     if "PORTE" not in A.app.config: A.installer()
     with con:
@@ -76,7 +76,7 @@ def png(couleur, taille=(40, 30)): b = io.BytesIO(); Image.new("RGB", taille, co
 # ---------- droits
 @famille
 def droits():
-    d, con = monde(); A.verifier = lambda db, pid: A.EN_COURS.discard(pid); A.lire_json = lambda u: (404, None); A.zotero_lire = lambda z: []; A.document.convertir = lambda *a, **k: io.BytesIO(b"PK")
+    d, con = monde(); A.app.config["SAUVEGARDE"] = tempfile.mkdtemp(); A.verifier = lambda db, pid: A.EN_COURS.discard(pid); A.lire_json = lambda u: (404, None); A.zotero_lire = lambda z: []; A.document.convertir = lambda *a, **k: io.BytesIO(b"PK")
     v = lambda s, *a: valeur(con, s, *a); P = dict(con.execute("SELECT titre, id FROM parties WHERE projet=1")); M = dict(con.execute("SELECT compte, id FROM membres WHERE projet=1"))
     pa, res, dis = P["Introduction"], P["Résultats"], P["Discussion"]; att = lambda c: v("SELECT id FROM relectures WHERE rendue IS NULL AND relecteur=?", M[c]); rd, rr = att("dominique"), att("alex"); br = v("SELECT id FROM commentaires WHERE relecture=?", rr)
     con.execute("INSERT INTO commentaires(relecture,bloc,texte) VALUES(?,0,'brouillon')", (rd,)); bd_ = v("SELECT max(id) FROM commentaires"); ouvert = v("SELECT c.id FROM commentaires c JOIN relectures r ON r.id=c.relecture WHERE r.partie=? AND propose IS NOT NULL AND etat='ouvert' AND rendue IS NOT NULL", res)
@@ -111,7 +111,7 @@ def droits():
         ("POST", "/p/1/apercu", dict(texte="x"), EQUIPE, 200), ("POST", "/p/1/references", dict(acte="verifier"), EQUIPE), ("POST", "/p/1/comme", dict(membre=M["dominique"]), ""), ("POST", "/p/1/remettre", {}, ""),
         # hors d'un manuscrit
         ("GET", "/", None, LUS + "xa"), ("GET", "/archives", None, LUS + "xa"), ("GET", "/parametres", None, LUS + "xa"), ("POST", "/parametres", dict(theme="terminal"), LUS + "xa"), ("GET", "/nouveautes", None, LUS + "xa"), ("GET", "/nouveau", None, LUS + "xa"), ("POST", "/nouveau", dict(genre="article", langue="fr", role="interne", titre="T", nom="N"), "idrlxa"),
-        ("GET", "/comptes", None, "a", 302), ("POST", "/comptes", dict(acte="creer", nom="Neuf"), "a", 200), ("POST", "/parametres/ia", dict(acte="retirer"), "a"), ("POST", "/parametres/ia", dict(acte="garder", adresse="ftp://x", modele="m"), "a", 200), ("POST", "/parametres/ia", dict(acte="essayer"), "a", 409), ("GET", "/destinations", None, "a", 302), ("POST", "/destinations", lambda: dict(nom="D", cible=str(d / "service")), "a"), ("GET", "/lire", None, "v")]
+        ("GET", "/comptes", None, "a", 302), ("POST", "/comptes", dict(acte="creer", nom="Neuf"), "a", 200), ("POST", "/parametres/ia", dict(acte="retirer"), "a"), ("POST", "/parametres/ia", dict(acte="garder", adresse="ftp://x", modele="m"), "a", 200), ("POST", "/parametres/ia", dict(acte="essayer"), "a", 409), ("POST", "/parametres/mails", dict(acte="retirer"), "a"), ("POST", "/parametres/mails", dict(acte="garder", serveur=""), "a", 200), ("POST", "/parametres/mails", dict(acte="essayer"), "a", 409), ("POST", "/parametres/sauvegarde", {}, "a"), ("GET", "/destinations", None, "a", 302), ("POST", "/destinations", lambda: dict(nom="D", cible=str(d / "service")), "a"), ("GET", "/lire", None, "v")]
     AILLEURS = {"static", "connexion", "deconnexion", "invitation", "ouvrir_lien", "liaison", "passe", "sortie"}      # sans rôle : jetons et billets, éprouvés dans test_imprimatur.py
     ou = A.app.url_map.bind("localhost"); vus = {(m, ou.match(u.split("?")[0], m)[0]) for m, u, *_ in CAS}; routes = {(m, r.endpoint) for r in A.app.url_map.iter_rules() if r.endpoint not in AILLEURS for m in r.methods & {"GET", "POST"}}
     assert vus == routes, f"routes sans ligne dans cette table : {routes - vus}"

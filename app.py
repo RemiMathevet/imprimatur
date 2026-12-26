@@ -21,10 +21,10 @@ from markdown_it import MarkdownIt
 from markupsafe import Markup, escape
 from PIL import Image
 
-import document, donnees, ia, importer, planche, porte, retour, sigles, stats
+import courrier, document, donnees, ia, importer, planche, porte, retour, sauvegarde, sigles, stats
 
 app = Flask(__name__)
-app.config.update(MAX_CONTENT_LENGTH=40 << 20, OCULARIUM="", LIAISON="", DB=str(Path(__file__).with_name("imprimatur.db")), AUTH_DB=None, HOTE="", MAIL_SCRIPT=None, MAIL_A=None, MAGOS=None, MODELE=None, RACINES=[], RACINES_DONNEES=[], VISITES=None, PRIVE=None, SANS_TOTP=False, PIXELS=80_000_000)
+app.config.update(MAX_CONTENT_LENGTH=40 << 20, OCULARIUM="", LIAISON="", DB=str(Path(__file__).with_name("imprimatur.db")), AUTH_DB=None, HOTE="", MAIL_SCRIPT=None, MAIL_A=None, MAGOS=None, MODELE=None, SAUVEGARDE=None, RACINES=[], RACINES_DONNEES=[], VISITES=None, PRIVE=None, SANS_TOTP=False, PIXELS=80_000_000)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projets(id INTEGER PRIMARY KEY, titre TEXT NOT NULL, type TEXT, des TEXT, phase2_debut TEXT, limite TEXT NOT NULL, visee TEXT NOT NULL, demo INTEGER DEFAULT 0, forme TEXT NOT NULL DEFAULT '{}', pieces TEXT NOT NULL DEFAULT '{}', permis TEXT, zotero TEXT);
@@ -85,22 +85,30 @@ JURY_MIN, JURY_TITULAIRES, RESUME_LIGNES = 4, 3, 15       # guide de Besançon ;
 
 
 # ---------- base, comptes, droits ----------
-def reglage_ia(): return Path(app.config["DB"]).with_name("ia.json")      # à part de la base : la clé n'est ni dans ses copies, ni dans les exports
+def reglage(nom): return Path(app.config["DB"]).with_name(nom + ".json")      # « ia », « courrier » : à part de la base, donc ni clé ni mot de passe dans ses copies ou dans les exports
+
+
+def garder_reglage(nom, m):
+    f = reglage(nom); t = f.with_name(f.name + ".neuf"); t.unlink(missing_ok=True)
+    with open(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as s: json.dump(m, s, ensure_ascii=False)
+    os.replace(t, f)
+
+
+def lire_courrier():
+    try: return None if app.config["VISITES"] else json.loads(reglage("courrier").read_text())
+    except (OSError, ValueError): return None
 
 
 def modele_ia():
     """Le modèle en service : celui réglé dans Paramètres, sinon celui du lancement, sinon None. Ce dictionnaire porte la clé : une page n'en reçoit que montrable()."""
     if app.config["VISITES"]: return None
-    try: m = json.loads(reglage_ia().read_text())
+    try: m = json.loads(reglage("ia").read_text())
     except FileNotFoundError: m = app.config["MAGOS"] and dict(genre="magos", url=app.config["MAGOS"], modele=app.config["MODELE"], cle="", hors=None)
     except (ValueError, OSError): m = None      # réglage abîmé : coupée, et à refaire dans Paramètres
     return m and m | {"nom": m["modele"] + (f" (chez {m['hors']})" if m["hors"] else "")}
 
 
-def garder_modele(m):
-    f = reglage_ia(); t = f.with_name("ia.json.neuf"); t.unlink(missing_ok=True)
-    with open(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as s: json.dump({k: m[k] for k in ("genre", "url", "modele", "cle", "hors")}, s, ensure_ascii=False)
-    os.replace(t, f)
+def garder_modele(m): garder_reglage("ia", {k: m[k] for k in ("genre", "url", "modele", "cle", "hors")})
 
 
 def montrable(m): return m and {k: m[k] for k in ("genre", "url", "modele", "hors", "nom")} | {"cle": f"…{m['cle'][-4:]}" if len(m["cle"]) >= 16 else "gardée" if m["cle"] else ""}
@@ -238,7 +246,7 @@ def ouvrir_visite():
             for _, vieux in sorted(vieux_):
                 if len([*R.iterdir()]) < 150 and shutil.disk_usage(R).free > 100 << 20: break
                 shutil.rmtree(vieux, ignore_errors=True)
-            g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key", "ia.json"]); d = R / c
+            g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key", "ia.json", "courrier.json"]); d = R / c
     try: os.utime(d)
     except FileNotFoundError: pass
     g.visite = str(d / D.name)
@@ -509,22 +517,30 @@ def conseils_date(d):
 
 # ---------- mails ----------
 def mail(p, a, objet, corps, lien):
-    """Journal dans la base ; envoi réel seulement vers MAIL_A (maquette), sans pièce jointe, MAILS_JOUR par jour au plus."""
+    """Journal dans la base, puis envoi, sans pièce jointe. Avec un serveur SMTP réglé dans Paramètres : à la personne elle-même, MAILS_JOUR par jour au plus. Sinon, avec --mail-script : tout vers la seule adresse d'essai."""
     corps = f"{corps}\n\n{'https://' + app.config['HOTE'].split()[0] + lien if app.config['HOTE'] else lien}"
-    deja = un("SELECT count(*) c FROM mails WHERE quand>=? AND parti LIKE 'envoyé%'", date.today().isoformat())["c"]
-    actif = app.config["MAIL_SCRIPT"] and app.config["MAIL_A"]
-    parti = "envoi en cours" if actif and deja < MAILS_JOUR else "non envoyé : plafond du jour atteint" if actif else "non envoyé : envoi coupé"
+    m = lire_courrier(); vers_ = adresse_de(a) if m and not p["demo"] else None
+    deja = un("SELECT count(*) c FROM mails WHERE quand>=? AND parti LIKE 'env%' AND (a=? OR ?)", date.today().isoformat(), a["nom"], not m)["c"]
+    actif = bool(m) or app.config["MAIL_SCRIPT"] and app.config["MAIL_A"]
+    parti = "non envoyé : envoi coupé" if not actif else "non envoyé : la thèse fictive n'écrit à personne" if m and p["demo"] else "non envoyé : pas d'adresse pour cette personne" if m and not vers_ else "non envoyé : plafond du jour atteint" if deja >= MAILS_JOUR else "envoi en cours"
     i = ecrire("INSERT INTO mails(projet,a,objet,corps,quand,parti) VALUES(?,?,?,?,?,?)", p["id"], a["nom"], objet, corps, maintenant(), parti)
     if parti == "envoi en cours":
-        threading.Thread(target=_envoyer, args=(base(), i, f"[Imprimatur, maquette] {objet}", f"Maquette : ce mail irait à {a['nom']} ({a['role']}).\n\n{corps}"), daemon=True).start()
+        k = (f"[Imprimatur] {objet}", corps, m, vers_) if m else (f"[Imprimatur, maquette] {objet}", f"Maquette : ce mail irait à {a['nom']} ({a['role']}).\n\n{corps}")
+        threading.Thread(target=_envoyer, args=(base(), i, *k), daemon=True).start()
 
 
-def _envoyer(db, i, objet, corps):
+def adresse_de(a):
+    """L'adresse notée dans le manuscrit, sinon celle du compte, s'il est ouvert."""
+    return a.get("mail") or next((c["mail"] for x in (a.get("compte") or "").split() if (c := un("SELECT mail FROM comptes WHERE cle=? AND actif=1", x)) and c["mail"]), None)
+
+
+def _envoyer(db, i, objet, corps, m=None, vers_=None):
     try:
-        subprocess.run([sys.executable, app.config["MAIL_SCRIPT"], "--subject", objet, "--body", "-", "--to", app.config["MAIL_A"]], input=corps, text=True, check=True, capture_output=True, timeout=60)
+        if m: courrier.envoyer(m, vers_, objet, corps)
+        else: subprocess.run([sys.executable, app.config["MAIL_SCRIPT"], "--subject", objet, "--body", "-", "--to", app.config["MAIL_A"]], input=corps, text=True, check=True, capture_output=True, timeout=60)
         etat = "envoyé"
     except Exception as e:                      # jamais le détail : il peut contenir l'adresse ou un identifiant
-        etat = f"échec de l'envoi ({type(e).__name__})"
+        etat = f"échec de l'envoi : {e}" if isinstance(e, courrier.Panne) else f"échec de l'envoi ({type(e).__name__})"
     con = ouvrir(db)
     try:
         with con: con.execute("UPDATE mails SET parti=? WHERE id=?", (etat, i))
@@ -686,7 +702,7 @@ def accueil():
     P = [p for p in mes_projets() if not p["archive"]]
     for p in P:
         projet(p["id"]); p["parties"], p["alertes"] = parties(p["id"]), alertes(p); p["suivant"] = next((j for j in calendrier(p) if not j["ok"]), None); p["reste"] = un("SELECT count(*) c FROM taches WHERE projet=? AND fait IS NULL", p["id"])["c"] if not p["source"] or g.m["role"] == "interne" else 0      # liste de travail de l'auteur
-    return render_template("accueil.html", P=P, p=None, m=None)
+    return render_template("accueil.html", P=P, p=None, m=None, SV=etat_sauvegarde() if g.admin else None)
 
 
 @app.route("/p/<int:pid>")
@@ -1977,9 +1993,60 @@ def parametres():
 def page_parametres(**k):
     c = app.config
     if not g.admin or c["VISITES"]: return libre("parametres.html", de=venu(), serveur=None, AFFICHAGE=AFFICHAGE)
-    serveur = [("Connexion", "mot de passe seul" if c["SANS_TOTP"] else "mot de passe et code"), ("Mails", "vers une seule adresse d’essai" if c["MAIL_SCRIPT"] and c["MAIL_A"] else "écrits au journal, jamais envoyés"),
-               ("Visionneuse Ocularium", c["OCULARIUM"] or "non reliée"), ("Dossiers que je peux ouvrir en lecture", c["RACINES_DONNEES"]), ("Dossiers où je peux déposer", c["RACINES"])]
-    return libre("parametres.html", **dict(dict(F={}, souci=None, lien=None, FI={}, souci_ia=None, essai=None), **k), M=montrable(modele_ia()), ia_ici=reglage_ia().exists(), lance=c["MODELE"] if c["MAGOS"] else None, de=venu(), serveur=serveur, AFFICHAGE=AFFICHAGE, C=liste_comptes(), racines=c["RACINES"], lectures=c["RACINES_DONNEES"], D=[d | {"ouvert": ouvert(d)} for d in q("SELECT * FROM destinations ORDER BY nom")])
+    serveur = [("Connexion", "mot de passe seul" if c["SANS_TOTP"] else "mot de passe et code"), ("Visionneuse Ocularium", c["OCULARIUM"] or "non reliée"), ("Dossiers que je peux ouvrir en lecture", c["RACINES_DONNEES"]), ("Dossiers où je peux déposer", c["RACINES"])]
+    return libre("parametres.html", **dict(dict(F={}, souci=None, lien=None, FI={}, souci_ia=None, essai=None, FC={}, souci_mail=None, essai_mail=None), **k), MC=(m := lire_courrier()) and m | {"mdp": bool(m["mdp"])}, MODES=courrier.MODES, MAILS_JOUR=MAILS_JOUR, script=bool(c["MAIL_SCRIPT"] and c["MAIL_A"]), mon_mail=mon_mail(), SV=etat_sauvegarde(), M=montrable(modele_ia()), ia_ici=reglage("ia").exists(), lance=c["MODELE"] if c["MAGOS"] else None, de=venu(), serveur=serveur, AFFICHAGE=AFFICHAGE, C=liste_comptes(), racines=c["RACINES"], lectures=c["RACINES_DONNEES"], D=[d | {"ouvert": ouvert(d)} for d in q("SELECT * FROM destinations ORDER BY nom")])
+
+
+def mon_mail(): return (un("SELECT mail FROM comptes WHERE cle=?", g.compte) or {"mail": None})["mail"]
+
+
+@app.post("/parametres/mails")
+def regler_courrier():
+    """Le serveur SMTP du service, essayé aussitôt par un mail à l'administrateur."""
+    if not g.admin or app.config["VISITES"]: abort(403)
+    acte, m = champ("acte"), lire_courrier()
+    if acte == "retirer": reglage("courrier").unlink(missing_ok=True); return vers("mails")
+    if acte == "garder":
+        try: m = courrier.regler(champ("serveur"), champ("port"), champ("mode"), champ("compte"), request.form.get("mdp", ""), champ("expediteur"), m)
+        except courrier.Panne as e: return page_parametres(souci_mail=str(e), FC={k: champ(k) for k in ("serveur", "port", "mode", "compte", "expediteur", "essai")})
+        garder_reglage("courrier", m)
+    elif acte != "essayer": abort(400)
+    elif not m: abort(409)
+    a = champ("essai") or mon_mail() or ""
+    if not courrier.ADRESSE.fullmatch(a): return page_parametres(essai_mail=(False, "Il manque l'adresse où envoyer l'essai."))
+    try: courrier.envoyer(m, a, "[Imprimatur] Essai", "Les mails d'Imprimatur partent bien par ce serveur." + (f"\n\nhttps://{app.config['HOTE'].split()[0]}/" if app.config["HOTE"] else "")); r = True, "Le serveur a pris le mail d'essai. Regarde s'il est arrivé, y compris dans les indésirables."
+    except courrier.Panne as e: r = False, str(e)
+    return page_parametres(essai_mail=r)
+
+
+def etat_sauvegarde():
+    """None si aucune sauvegarde n'est réglée ; sinon etat.json, plus « vieille » si la dernière réussite a plus de deux jours."""
+    d = app.config["SAUVEGARDE"]
+    if not d or app.config["VISITES"]: return None
+    e = sauvegarde.etat(d) or ETAT_SAUVE; return e | {"dossier": d, "encours": SAUVE.locked(), "vieille": not e.get("quand") or e["quand"] < (datetime.now() - timedelta(2)).isoformat()}
+
+
+SAUVE, ETAT_SAUVE = threading.Lock(), {}      # ETAT_SAUVE : pour le cas où le dossier de sauvegarde lui-même est injoignable
+
+
+def sauver():
+    if SAUVE.acquire(blocking=False):
+        try: e = sauvegarde.faire(app.config["DB"], app.config["SAUVEGARDE"]); ETAT_SAUVE.clear(); ETAT_SAUVE.update(e); app.logger.warning("sauvegarde : %s", "échec, " + e["raison"] if e.get("echec") else e["copie"])
+        finally: SAUVE.release()
+
+
+def veiller():
+    """Une copie chaque nuit après 2 h 30 ; tout de suite si la dernière a plus d'un jour ; après un échec, un nouvel essai par heure."""
+    while True:
+        e = sauvegarde.etat(app.config["SAUVEGARDE"]); t = datetime.now(); nuit = t.replace(hour=2, minute=30, second=0); nuit -= timedelta(t < nuit)
+        if (e.get("quand") or "") < nuit.isoformat(timespec="seconds"): sauver()
+        time.sleep(3600 if ETAT_SAUVE.get("echec") else 300)
+
+
+@app.post("/parametres/sauvegarde")
+def sauver_maintenant():
+    if not g.admin or not app.config["SAUVEGARDE"] or app.config["VISITES"]: abort(403)
+    t = threading.Thread(target=sauver, daemon=True); t.start(); t.join(5); return vers("sauvegarde")      # le plus souvent fini en moins de 5 s : la page montre déjà le résultat
 
 
 @app.post("/parametres/ia")
@@ -1987,7 +2054,7 @@ def regler_modele():
     """Le modèle dont se sert Imprimatur, essayé aussitôt. La clé s'écrit, ne se relit jamais."""
     if not g.admin or app.config["VISITES"]: abort(403)
     acte, m, plus = champ("acte"), modele_ia(), ""
-    if acte == "retirer": reglage_ia().unlink(missing_ok=True); return vers("ia")
+    if acte == "retirer": reglage("ia").unlink(missing_ok=True); return vers("ia")
     if acte == "garder":
         avant = m
         try: m = ia.regler(champ("adresse"), champ("modele"), request.form.get("cle", ""), champ("relais") == "oui", avant)
@@ -2165,15 +2232,16 @@ def remettre(pid):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--db", default=app.config["DB"]); ap.add_argument("--auth-db", help="hub facultatif : ses administrateurs entrent avec leur mot de passe et leur TOTP"); ap.add_argument("--admin", metavar="NOM", help="crée un compte administrateur et affiche son lien d'activation"); ap.add_argument("--port", type=int, default=5103); ap.add_argument("--hote", default="")
-    ap.add_argument("--mail-script"); ap.add_argument("--mail-a"); ap.add_argument("--magos"); ap.add_argument("--modele", default="Qwen4-35B-direct"); ap.add_argument("--ecoute", default="127.0.0.1"); ap.add_argument("--ocularium", default="", help="adresse publique de la visionneuse Ocularium ; la clé partagée se crée dans liaison.key, à côté de la base"); ap.add_argument("--racine-export", action="append", default=[], help="dossier où l'envoi au service a le droit d'écrire"); ap.add_argument("--racine-donnees", action="append", default=[], help="dossier où l'onglet Données a le droit de lire"); ap.add_argument("--demo", action="store_true", help="démonstration publique : une copie par visiteur, rien ne sort"); ap.add_argument("--demo-prive", metavar="DOSSIER", help="préparé par demo/presenter.py : un second compte de démonstration, pour montrer un vrai manuscrit"); ap.add_argument("--semer", action="store_true"); ap.add_argument("--sans-totp", action="store_true", help="mot de passe seul, sans code : pour un réseau fermé")
+    ap.add_argument("--db", default=os.environ.get("IMPRIMATUR_DB") or app.config["DB"]); ap.add_argument("--auth-db", help="hub facultatif : ses administrateurs entrent avec leur mot de passe et leur TOTP"); ap.add_argument("--admin", metavar="NOM", help="crée un compte administrateur et affiche son lien d'activation"); ap.add_argument("--port", type=int, default=5103); ap.add_argument("--hote", default=os.environ.get("IMPRIMATUR_HOTE", ""))
+    ap.add_argument("--mail-script"); ap.add_argument("--mail-a"); ap.add_argument("--magos"); ap.add_argument("--sauvegarde", metavar="DOSSIER", help="copie la base, les figures et les données chaque nuit dans ce dossier, sur un autre disque si possible"); ap.add_argument("--derriere-proxy", action="store_true", help="un proxy HTTPS est devant : l'adresse du visiteur est la dernière de X-Forwarded-For"); ap.add_argument("--modele", default="Qwen4-35B-direct"); ap.add_argument("--ecoute", default="127.0.0.1"); ap.add_argument("--ocularium", default="", help="adresse publique de la visionneuse Ocularium ; la clé partagée se crée dans liaison.key, à côté de la base"); ap.add_argument("--racine-export", action="append", default=[], help="dossier où l'envoi au service a le droit d'écrire"); ap.add_argument("--racine-donnees", action="append", default=[], help="dossier où l'onglet Données a le droit de lire"); ap.add_argument("--demo", action="store_true", help="démonstration publique : une copie par visiteur, rien ne sort"); ap.add_argument("--demo-prive", metavar="DOSSIER", help="préparé par demo/presenter.py : un second compte de démonstration, pour montrer un vrai manuscrit"); ap.add_argument("--semer", action="store_true"); ap.add_argument("--sans-totp", action="store_true", help="mot de passe seul, sans code : pour un réseau fermé")
     a = ap.parse_args()
     if a.semer:
         import maquette
-        maquette.semer(ouvrir(a.db)); sys.exit("Thèse fictive créée dans " + a.db)
-    app.config.update(DB=a.db, AUTH_DB=a.auth_db, HOTE=a.hote, SANS_TOTP=a.sans_totp, MAIL_SCRIPT=a.mail_script, MAIL_A=a.mail_a, MAGOS=a.magos, MODELE=a.modele, RACINES=a.racine_export, RACINES_DONNEES=a.racine_donnees, OCULARIUM=a.ocularium.rstrip("/"), LIAISON=porte.cle_de(Path(a.db).with_name("liaison.key")) if a.ocularium else "")
+        maquette.semer(ouvrir(a.db)); print("Thèse fictive créée dans " + a.db); sys.exit()
+    app.config.update(DB=a.db, AUTH_DB=a.auth_db, HOTE=a.hote, SANS_TOTP=a.sans_totp, MAIL_SCRIPT=a.mail_script, MAIL_A=a.mail_a, MAGOS=a.magos, MODELE=a.modele, RACINES=a.racine_export, RACINES_DONNEES=a.racine_donnees, SAUVEGARDE=a.sauvegarde, OCULARIUM=a.ocularium.rstrip("/"), LIAISON=porte.cle_de(Path(a.db).with_name("liaison.key")) if a.ocularium else "")
     if a.admin:
-        with ouvrir(a.db) as c: sys.exit("À ouvrir dans les sept jours : " + (f"http://127.0.0.1:{a.port}" if not a.hote else "") + inviter(c, nouveau_compte(c, a.admin, admin=True)))
+        with ouvrir(a.db) as c: print("À ouvrir dans les sept jours : " + (f"http://127.0.0.1:{a.port}" if not a.hote else "") + inviter(c, nouveau_compte(c, a.admin, admin=True)))
+        sys.exit()
     ouvrir(a.db).close()                        # créée ou mise à jour avant de servir ; rien d'ouvert ne passe au processus qui sert
     if a.demo:
         import maquette
@@ -2184,7 +2252,11 @@ if __name__ == "__main__":
         for x in (a.db, *([app.config["PRIVE"]["db"]] if app.config["PRIVE"] else [])):
             with ouvrir(x) as c: maquette.semer(c); maquette.guide(c); maquette.dossiers(c, a.racine_donnees)
             c.close()
-    installer(); os.chmod(a.db, 0o600)                       # la base peut porter une clé Zotero
+    installer()
+    if a.derriere_proxy:
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=0)
+    os.chmod(a.db, 0o600)                       # la base peut porter une clé Zotero
     import socket, struct, time
     from gunicorn.app.base import BaseApplication
     from gunicorn.workers.gthread import ThreadWorker
@@ -2212,5 +2284,7 @@ if __name__ == "__main__":
 
         def load(self):                         # à chaque démarrage du processus qui sert : une lecture interrompue ne reste pas « en cours »
             with ouvrir(a.db) as c: c.execute("UPDATE guides SET etat='échec de la lecture (redémarrage)' WHERE etat='lecture en cours'")
-            c.close(); return app
+            c.close()
+            if a.sauvegarde and not a.demo: threading.Thread(target=veiller, daemon=True).start()
+            return app
     Serveur().run()

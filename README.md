@@ -63,7 +63,11 @@ Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien 
 
 `python synchro.py --db imprimatur.db publis.json` verse des manuscrits Markdown avec leurs références, figures, tableaux et liste de choses à faire, et se relance quand ils changent. Une partie retouchée dans Imprimatur n'est jamais écrasée. Le format est en tête du script.
 
-## Lancer
+## Installer
+
+**Pour un service** : `docker compose up`, avec HTTPS, mails, sauvegarde de nuit et retour en arrière. La marche à suivre est dans [INSTALLER.md](INSTALLER.md).
+
+**Pour essayer ou développer** :
 
     pip install -r requirements.txt        # plus LibreOffice (exports) et poppler-utils (lecture des PDF)
     python app.py --semer                  # crée la thèse fictive
@@ -71,6 +75,8 @@ Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien 
     python app.py                          # http://127.0.0.1:5103 ; --sans-totp : mot de passe seul ; servi par gunicorn, sous Linux ou macOS (Windows : WSL ou Docker)
     python test_imprimatur.py              # tout est fabriqué, rien ne sort ; --sans-soffice sans LibreOffice
     python test_stats.py                   # les statistiques, comparées à R ; test_stats.R refait les valeurs de R
+    python test_sauvegarde.py              # copies coupées net, retour, mails par un serveur SMTP fabriqué
+    ./test_installation.sh                 # suit INSTALLER.md avec Docker, puis efface tout
     python test_solidite.py                # droits, concurrence, interruption, Word, exports ; un nom pour une seule famille
 
 `--auth-db auth.db`, facultatif : les administrateurs d'un autre site entrent avec leur mot de passe et leur TOTP, table `users(username, password, salt, role, active, totp_secret)`. Un administrateur peut jouer chaque rôle de la thèse fictive.
@@ -89,7 +95,7 @@ Le client a été essayé avec llama.cpp ; les services extérieurs, d'après le
 
 ## Ce qui sort de la machine
 
-Les DOI, vers Crossref et doi.org, et vers Europe PMC si l'on fait lire les articles (les articles libres sont alors demandés au NCBI) ; seul le DOI part, pas la phrase. Les demandes à l'API Zotero, si une bibliothèque est reliée. Les mails, si un script d'envoi est donné. La lecture des adresses de données déclarées par l'administrateur, et les envois au service.
+Les DOI, vers Crossref et doi.org, et vers Europe PMC si l'on fait lire les articles (les articles libres sont alors demandés au NCBI) ; seul le DOI part, pas la phrase. Les demandes à l'API Zotero, si une bibliothèque est reliée. Les mails, vers le serveur SMTP que l'administrateur a réglé : titre de la partie, avis, résumé de la relecture et lien, jamais le texte du manuscrit. La lecture des adresses de données déclarées par l'administrateur, et les envois au service.
 
 Seulement si un administrateur branche un modèle d'IA extérieur : les consignes qu'on lui fait lire, et les phrases qui citent un article, avec l'accord de la personne qui écrit (voir [IA](#ia)). Rien d'autre.
 
@@ -105,7 +111,7 @@ Pas de données de patient ici : ni dans le texte, ni sur les images.
 
 **Les statistiques couvrent les cas simples.** Deux groupes, deux lecteurs, 20 000 lignes. Pas de survie, de régression, de modèle mixte, de comparaison de trois groupes ou plus, de calcul d'effectif ni de correction pour tests multiples : c'est le travail d'un biostatisticien. 65 valeurs sont comparées à celles de R 4.5 sur des données fabriquées ; les intervalles par tirage de patients ne le sont pas, ils sont seulement vérifiés par simulation. L'outil propose un test, il ne juge ni la question ni la qualité des données.
 
-Les délais livrés viennent du guide de Besançon (2025) ; ils se changent dans la page. Les mails ne partent que vers une seule adresse d'essai (`--mail-a`). Pas encore là : commentaires de l'IA sur le texte.
+Les délais livrés viennent du guide de Besançon (2025) ; ils se changent dans la page. L'envoi des mails a été essayé avec un serveur SMTP fabriqué, pas encore avec celui d'un hôpital ; la connexion moderne de Microsoft 365 et de Google (OAuth) n'est pas là. Sans serveur réglé, `--mail-script` et `--mail-a` envoient tout à une seule adresse d'essai. Pas encore là : commentaires de l'IA sur le texte.
 
 ## Démonstration isolée
 

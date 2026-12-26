@@ -9,3 +9,6 @@ ia.json*
 donnees/
 sauvegardes/
 __pycache__/
+.env
+certificats/
+courrier.json*
