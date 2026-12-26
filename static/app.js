@@ -6,6 +6,7 @@ document.addEventListener("keydown", e => e.key === "Escape" && document.querySe
 if ($("[data-recharge]")) setTimeout(() => location.reload(), 5000);
 document.addEventListener("click", e => { const b = e.target.closest("[data-propose]"); if (b) $(`[name="${b.dataset.propose}"]`).value = b.textContent; });
 document.addEventListener("click", e => { const c = e.target.closest("[data-copie]"); if (c) { c.select(); navigator.clipboard?.writeText(c.value).catch(() => {}); } });
+document.addEventListener("submit", e => { const b = e.submitter, dit = e.target.dataset.patience; if (!b || !dit) return; const avant = b.textContent; setTimeout(() => b.textContent = dit); addEventListener("pagehide", () => b.textContent = avant, { once: true }); });
 const lu = $("[data-enregistre]"); if (lu) localStorage.removeItem("brouillon-" + lu.dataset.enregistre);
 
 // Bulle : ce que d'autres ont fait depuis la dernière visite. Demandé à l'ouverture, puis chaque minute.

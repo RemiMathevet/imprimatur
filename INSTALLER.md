@@ -27,7 +27,7 @@ La dernière commande affiche un lien, valable sept jours et une seule fois : la
 
 - **Mails** : le serveur SMTP du service, son port, une adresse d'expédition. Un essai part aussitôt. Chaque personne reçoit alors ses mails à l'adresse de son compte, dix par jour au plus. Sans serveur, ils s'écrivent dans la page et ne partent pas.
 - **Sauvegarde** : rien à faire, seulement à regarder. La page d'accueil prévient l'administrateur si la dernière copie a plus de deux jours ou a échoué.
-- **IA**, facultatif : voir le [README](README.md#ia).
+- **IA** et **Livres du service**, facultatifs : voir le [README](README.md#ia). Dans Docker, `127.0.0.1` désigne le conteneur : pour un service de la même machine, écrire `http://host.docker.internal:PORT/…`, et le faire écouter aussi sur le réseau de Docker.
 
 ## Sauvegarde et retour en arrière
 
@@ -41,7 +41,7 @@ Revenir à la dernière copie, ou à une autre en ajoutant son nom (`2026-12-26_
     docker compose run --rm imprimatur python sauvegarde.py revenir /sauvegarde /donnees/imprimatur.db
     docker compose start imprimatur
 
-La base remplacée est gardée à côté, sous le nom `imprimatur_avant_retour_….db`. Sur une machine neuve : installer, puis ces trois commandes. Les mots de passe des personnes reviennent avec la base ; chacun se reconnecte. La clé d'IA et le mot de passe des mails n'y sont pas : à redonner.
+La base remplacée est gardée à côté, sous le nom `imprimatur_avant_retour_….db`. Sur une machine neuve : installer, puis ces trois commandes. Les mots de passe des personnes reviennent avec la base ; chacun se reconnecte. La clé d'IA, les jetons des bases de livres et le mot de passe des mails n'y sont pas : à redonner.
 
 ## Mettre à jour
 

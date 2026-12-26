@@ -5,7 +5,7 @@
     python sauvegarde.py revenir  DOSSIER BASE.db [2026-12-26_02h30]
 
 DOSSIER : base/ (une copie datée par jour), figures/ et donnees/ (chaque fichier une seule fois), etat.json (ce qu'il s'est passé en dernier).
-N'y vont pas : la clé d'IA, le mot de passe des mails, les clés de session. Après un retour, on les redonne et chacun se reconnecte."""
+N'y vont pas : la clé d'IA, les jetons des bases de livres, le mot de passe des mails, les clés de session. Après un retour, on les redonne et chacun se reconnecte."""
 import fcntl, hashlib, json, os, re, shutil, sqlite3, sys, time
 from datetime import datetime
 from pathlib import Path

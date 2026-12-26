@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     command: python app.py --ecoute 0.0.0.0 --derriere-proxy --sauvegarde /sauvegarde ${OPTIONS:-}
     environment: {TZ: "${FUSEAU:-Europe/Paris}", IMPRIMATUR_HOTE: "${HOTE:?à écrire dans .env}"}
+    extra_hosts: ["host.docker.internal:host-gateway"]      # pour joindre un modèle ou une base de livres qui tourne sur cette machine
     volumes:
       - donnees:/donnees
       - "${SAUVEGARDE:?à écrire dans .env}:/sauvegarde"

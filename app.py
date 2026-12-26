@@ -11,6 +11,7 @@ Un projet « demo » laisse un compte admin jouer chaque rôle. Aucune donnée p
     python app.py --semer            # (re)crée la thèse fictive
 """
 import argparse, base64, difflib, hashlib, hmac, html, io, json, math, os, re, secrets, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET, zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -21,7 +22,7 @@ from markdown_it import MarkdownIt
 from markupsafe import Markup, escape
 from PIL import Image
 
-import courrier, document, donnees, ia, importer, planche, porte, retour, sauvegarde, sigles, stats
+import bases, courrier, document, donnees, ia, importer, planche, porte, retour, sauvegarde, sigles, stats
 
 app = Flask(__name__)
 app.config.update(MAX_CONTENT_LENGTH=40 << 20, OCULARIUM="", LIAISON="", DB=str(Path(__file__).with_name("imprimatur.db")), AUTH_DB=None, HOTE="", MAIL_SCRIPT=None, MAIL_A=None, MAGOS=None, MODELE=None, SAUVEGARDE=None, RACINES=[], RACINES_DONNEES=[], VISITES=None, PRIVE=None, SANS_TOTP=False, PIXELS=80_000_000)
@@ -85,13 +86,18 @@ JURY_MIN, JURY_TITULAIRES, RESUME_LIGNES = 4, 3, 15       # guide de Besançon ;
 
 
 # ---------- base, comptes, droits ----------
-def reglage(nom): return Path(app.config["DB"]).with_name(nom + ".json")      # « ia », « courrier » : à part de la base, donc ni clé ni mot de passe dans ses copies ou dans les exports
+def reglage(nom): return Path(app.config["DB"]).with_name(nom + ".json")      # « ia », « courrier », « bases » : à part de la base, donc ni clé ni mot de passe dans ses copies ou dans les exports
 
 
 def garder_reglage(nom, m):
     f = reglage(nom); t = f.with_name(f.name + ".neuf"); t.unlink(missing_ok=True)
     with open(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as s: json.dump(m, s, ensure_ascii=False)
     os.replace(t, f)
+
+
+def lire_bases():
+    try: return [] if app.config["VISITES"] else json.loads(reglage("bases").read_text())
+    except (OSError, ValueError): return []
 
 
 def lire_courrier():
@@ -246,7 +252,7 @@ def ouvrir_visite():
             for _, vieux in sorted(vieux_):
                 if len([*R.iterdir()]) < 150 and shutil.disk_usage(R).free > 100 << 20: break
                 shutil.rmtree(vieux, ignore_errors=True)
-            g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key", "ia.json", "courrier.json"]); d = R / c
+            g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key", "ia.json", "courrier.json", "bases.json"]); d = R / c
     try: os.utime(d)
     except FileNotFoundError: pass
     g.visite = str(d / D.name)
@@ -1067,8 +1073,23 @@ def voir_appuis(pid):
     for c in C:
         c["num"] = num.get(c["cle"]); c["html"] = Markup(CITE.sub(lambda m: m[1] + " ".join(f"<b>[{num[k]}]</b>" if k == c["cle"] else f"[{num[k]}]" for k in (x.strip()[1:] for x in m[2].split(";")) if k in num), str(escape(re.sub(r"\*+", "", c["phrase"])))))
     L = [c for c in C if c["appui"]]; ouverts = [c for c in L if not c["appui"]["decision"]]
-    return page("appuis.html", "references", groupes=[(v, [c for c in ouverts if c["appui"]["verdict"] == v]) for v in ia.VERDICTS], tranches=[c for c in L if c["appui"]["decision"]], attente=sum(bool(c["doi"]) and not c["appui"] for c in C), total=len(C), lus=len(L),
-                sans=sorted({(c["num"], c["cle"]) for c in C if not c["doi"]}), M=montrable(m), permis=bool(m) and envoi_permis(p, m), accord=json.loads(p["ia_hors"] or "null"), jetons=ia.LU_MAX // 4, encours=pid in EN_LECTURE, panne=PANNES.get(pid))
+    return page("appuis.html", "references", groupes=[(v, [c for c in ouverts if c["appui"]["verdict"] == v]) for v in ia.VERDICTS], tranches=[c for c in L if c["appui"]["decision"]], attente=len(R := [c for c in C if c["doi"] and not c["appui"]]), restent=R, total=len(C), lus=len(L),
+                sans=sorted((c for c in C if not c["doi"]), key=lambda c: (c["num"] or 0, c["cle"])), livres=bool(lire_bases()), M=montrable(m), permis=bool(m) and envoi_permis(p, m), accord=json.loads(p["ia_hors"] or "null"), jetons=ia.LU_MAX // 4, encours=pid in EN_LECTURE, panne=PANNES.get(pid))
+
+
+@app.route("/p/<int:pid>/livres", methods=["GET", "POST"])
+def livres(pid):
+    """Une phrase cherchée dans les bases du service. En POST : une phrase de manuscrit n'a rien à faire dans une adresse ni dans un journal. Rien n'est gardé."""
+    projet(pid, "interne", "directeur", "relecteur"); B = lire_bases(); T = []
+    phrase = re.sub(r"\s+([.,;])", r"\1", re.sub(r"⟦\w+⟧|\s+", " ", designer(poser_chiffres(champ("phrase")), ""))).strip()[:2000] if request.method == "POST" else ""
+    if phrase and B:
+        if len(phrase) < 8: abort(400)
+        def une(b):
+            try: return b["nom"], bases.chercher(b, phrase), None
+            except bases.Panne as e: return b["nom"], [], str(e)
+            except Exception as e: app.logger.warning("base bibliographique illisible : %s", type(e).__name__); return b["nom"], [], "Cette base a rendu quelque chose d'illisible."
+        with ThreadPoolExecutor(8) as X: T = list(X.map(une, B))
+    return page("livres.html", "references", bases=[b["nom"] for b in B], phrase=phrase, trouve=T)
 
 
 @app.post("/p/<int:pid>/appuis")
@@ -1994,7 +2015,26 @@ def page_parametres(**k):
     c = app.config
     if not g.admin or c["VISITES"]: return libre("parametres.html", de=venu(), serveur=None, AFFICHAGE=AFFICHAGE)
     serveur = [("Connexion", "mot de passe seul" if c["SANS_TOTP"] else "mot de passe et code"), ("Visionneuse Ocularium", c["OCULARIUM"] or "non reliée"), ("Dossiers que je peux ouvrir en lecture", c["RACINES_DONNEES"]), ("Dossiers où je peux déposer", c["RACINES"])]
-    return libre("parametres.html", **dict(dict(F={}, souci=None, lien=None, FI={}, souci_ia=None, essai=None, FC={}, souci_mail=None, essai_mail=None), **k), MC=(m := lire_courrier()) and m | {"mdp": bool(m["mdp"])}, MODES=courrier.MODES, MAILS_JOUR=MAILS_JOUR, script=bool(c["MAIL_SCRIPT"] and c["MAIL_A"]), mon_mail=mon_mail(), SV=etat_sauvegarde(), M=montrable(modele_ia()), ia_ici=reglage("ia").exists(), lance=c["MODELE"] if c["MAGOS"] else None, de=venu(), serveur=serveur, AFFICHAGE=AFFICHAGE, C=liste_comptes(), racines=c["RACINES"], lectures=c["RACINES_DONNEES"], D=[d | {"ouvert": ouvert(d)} for d in q("SELECT * FROM destinations ORDER BY nom")])
+    return libre("parametres.html", **dict(dict(F={}, souci=None, lien=None, FI={}, souci_ia=None, essai=None, FC={}, souci_mail=None, essai_mail=None, FB={}, souci_base=None, essai_base=None, au_choix=[]), **k), B=[{x: b[x] for x in ("nom", "url", "outil")} | {"jeton": bool(b["jeton"])} for b in lire_bases()], MC=(m := lire_courrier()) and m | {"mdp": bool(m["mdp"])}, MODES=courrier.MODES, MAILS_JOUR=MAILS_JOUR, script=bool(c["MAIL_SCRIPT"] and c["MAIL_A"]), mon_mail=mon_mail(), SV=etat_sauvegarde(), M=montrable(modele_ia()), ia_ici=reglage("ia").exists(), lance=c["MODELE"] if c["MAGOS"] else None, de=venu(), serveur=serveur, AFFICHAGE=AFFICHAGE, C=liste_comptes(), racines=c["RACINES"], lectures=c["RACINES_DONNEES"], D=[d | {"ouvert": ouvert(d)} for d in q("SELECT * FROM destinations ORDER BY nom")])
+
+
+@app.post("/parametres/bases")
+def regler_bases():
+    """Les bases bibliographiques du service (MCP), essayées aussitôt. Le jeton s'écrit, ne se relit jamais."""
+    if not g.admin or app.config["VISITES"]: abort(403)
+    B, acte, nom = lire_bases(), champ("acte"), champ("nom"); b = next((x for x in B if x["nom"] == nom), None)
+    if acte == "retirer": garder_reglage("bases", [x for x in B if x is not b]); return vers("bases")
+    if acte == "garder":
+        F = {k: champ(k) for k in ("nom", "adresse", "outil")}
+        if not b and len(B) >= 8: return page_parametres(souci_base="Huit bases au plus.", FB=F)
+        try: neuve, L = bases.regler(nom, champ("adresse"), request.form.get("jeton", ""), champ("outil"), b)
+        except bases.Panne as e: return page_parametres(souci_base=str(e), FB=F)
+        except Exception as e: app.logger.warning("base bibliographique illisible : %s", type(e).__name__); return page_parametres(souci_base="Cette base a rendu quelque chose d'illisible.", FB=F)
+        if not neuve: return page_parametres(souci_base="Cette base a plusieurs outils : choisis celui qui cherche, puis donne à nouveau le jeton.", FB=F, au_choix=L)
+        garder_reglage("bases", [x for x in B if x is not b] + [neuve]); b = neuve
+    elif acte != "essayer": abort(400)
+    elif not b: abort(409)
+    return page_parametres(essai_base=bases.essayer(b))
 
 
 def mon_mail(): return (un("SELECT mail FROM comptes WHERE cle=?", g.compte) or {"mail": None})["mail"]

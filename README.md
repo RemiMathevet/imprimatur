@@ -76,6 +76,7 @@ Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien 
     python test_imprimatur.py              # tout est fabriqué, rien ne sort ; --sans-soffice sans LibreOffice
     python test_stats.py                   # les statistiques, comparées à R ; test_stats.R refait les valeurs de R
     python test_sauvegarde.py              # copies coupées net, retour, mails par un serveur SMTP fabriqué
+    python test_bases.py                   # livres du service, par un serveur MCP fabriqué
     ./test_installation.sh                 # suit INSTALLER.md avec Docker, puis efface tout
     python test_solidite.py                # droits, concurrence, interruption, Word, exports ; un nom pour une seule famille
 
@@ -92,6 +93,16 @@ Un administrateur branche un modèle dans « Paramètres », « IA » : une adre
 - **La clé** est dans `ia.json`, à côté de la base, lisible par le seul compte du service. Elle n'est ni dans la base, ni dans les exports, ne se relit pas à l'écran et ne suit pas si l'adresse change.
 
 Le client a été essayé avec llama.cpp ; les services extérieurs, d'après leur documentation seulement. `--magos URL --modele NOM` branche au lancement une file de travaux maison (routes `/jobs`) ; le réglage de la page passe devant.
+
+### Livres du service
+
+Un service qui a déjà une base de livres ou d'articles interrogeable par MCP (Model Context Protocol) peut la relier dans « Paramètres », « Livres du service » : un nom, une adresse, un jeton. Depuis une citation, « Dans les livres du service » montre alors les passages les plus proches de la phrase, avec livre, chapitre et page. C'est utile pour les livres et les articles sans accès libre, que la lecture automatique ne peut pas vérifier.
+
+- **Pas de verdict.** Ce sont d'autres sources que l'article cité ; un passage proche ne prouve rien à lui seul.
+- **Pas de modèle au milieu.** Le code appelle un seul outil, celui qui cherche. Si la base en a plusieurs, l'administrateur choisit ; rien n'est deviné, certains outils écrivent.
+- **Rien ne sort.** La base doit être sur le réseau interne. La phrase et les passages ne sont pas gardés, et les invités ne les voient pas. Le jeton est dans `bases.json`, à côté de la base.
+
+Essayé avec le kit MCP officiel en Python (1.30 et 2.4) et une vraie base de livres d'anatomie pathologique. Il faut un serveur qui accepte les versions 2025 du protocole, en HTTP.
 
 ## Ce qui sort de la machine
 
