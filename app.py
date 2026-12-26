@@ -10,7 +10,7 @@ Un projet « demo » laisse un compte admin jouer chaque rôle. Aucune donnée p
     python app.py [--auth-db auth.db] [--db imprimatur.db] [--port 5103] [--mail-script notify.py --mail-a moi@exemple.fr] [--magos http://127.0.0.1:8200 --modele nom]
     python app.py --semer            # (re)crée la thèse fictive
 """
-import argparse, base64, difflib, hashlib, hmac, html, io, json, math, os, re, secrets, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
+import argparse, base64, difflib, hashlib, hmac, html, io, json, math, os, re, secrets, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET, zipfile
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -49,10 +49,12 @@ CREATE TABLE IF NOT EXISTS comptes(id INTEGER PRIMARY KEY, cle TEXT NOT NULL UNI
 CREATE TABLE IF NOT EXISTS liens(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT NOT NULL, sha TEXT NOT NULL UNIQUE, lames INTEGER DEFAULT 0, par TEXT, quand TEXT NOT NULL, fin TEXT NOT NULL, vu TEXT);
 CREATE TABLE IF NOT EXISTS lectures(membre INTEGER NOT NULL, partie INTEGER NOT NULL, quand TEXT NOT NULL, PRIMARY KEY(membre,partie));
 CREATE TABLE IF NOT EXISTS retours(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT NOT NULL, contenu BLOB NOT NULL, quand TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS articles(doi TEXT PRIMARY KEY, lu TEXT NOT NULL, texte TEXT NOT NULL, quand TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS appuis(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, cle TEXT NOT NULL, doi TEXT NOT NULL, phrase TEXT NOT NULL, verdict TEXT NOT NULL, passage TEXT NOT NULL, raison TEXT NOT NULL, lu TEXT NOT NULL, modele TEXT, quand TEXT NOT NULL, decision TEXT CHECK(decision IN('bonne','à revoir')), par TEXT, decide TEXT, UNIQUE(projet,cle,doi,phrase));
 CREATE TABLE IF NOT EXISTS guides(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT, texte TEXT, quand TEXT, etat TEXT, modele TEXT, ecartees INTEGER);
 CREATE TABLE IF NOT EXISTS regles(id INTEGER PRIMARY KEY, guide INTEGER NOT NULL REFERENCES guides, genre TEXT, champ TEXT, valeur TEXT, libelle TEXT, jours INTEGER, citation TEXT, etat TEXT NOT NULL DEFAULT 'proposée');
 """
-VERSION, AJOUTS = 6, ["images ADD source TEXT", "destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
+VERSION, AJOUTS = 7, ["images ADD source TEXT", "destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
                       "images ADD um_px REAL", "membres ADD lecture INTEGER DEFAULT 0", "images ADD recette TEXT"]
 AVIS = {"valide": "validé", "reprendre": "à reprendre", "avis": "simple avis"}
 # ponytail: jours restants supposés par état, parties faites l'une après l'autre ; à remplacer par l'estimation de l'interne si l'alerte sonne trop ou trop peu
@@ -91,13 +93,13 @@ def base(): return g.get("visite") or app.config["DB"]      # démonstration pub
 
 def ouvrir(chemin):
     con = sqlite3.connect(chemin, timeout=10); con.row_factory = sqlite3.Row; con.execute("PRAGMA foreign_keys=ON")
-    if con.execute("PRAGMA user_version").fetchone()[0] < VERSION:
+    if (avant := con.execute("PRAGMA user_version").fetchone()[0]) < VERSION:
         con.executescript(SCHEMA)
         for a in AJOUTS:
             try: con.execute("ALTER TABLE " + a)
             except sqlite3.OperationalError as e:
                 if "duplicate column" not in str(e): raise
-        con.execute("INSERT OR IGNORE INTO lectures SELECT m.id, pa.id, ? FROM membres m JOIN parties pa ON pa.projet=m.projet", (maintenant(),))      # au passage à cette version, l'ancien n'est pas « nouveau »
+        if avant < 6: con.execute("INSERT OR IGNORE INTO lectures SELECT m.id, pa.id, ? FROM membres m JOIN parties pa ON pa.projet=m.projet", (maintenant(),))      # au passage à la version 6, l'ancien n'est pas « nouveau »
         con.execute(f"PRAGMA user_version={VERSION}"); con.commit()
     return con
 
@@ -889,6 +891,113 @@ def regler_refs(pid):
             k = cle_libre(c, prises); prises.add(k); dois.add((c.get("DOI") or "").lower()); dois.discard("")
             ecrire("INSERT INTO refs(projet,cle,csl) VALUES(?,?,?)", pid, k, json.dumps(c, ensure_ascii=False))
     return redirect(ici)
+
+
+# --- l'article cité soutient-il la phrase ? Le modèle local lit, le code vérifie le passage, une personne tranche
+EPMC, NCBI = "https://www.ebi.ac.uk/europepmc/webservices/rest/search?format=json&resultType=core&query=", "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pmc&rettype=xml&id="
+ABREGE = re.compile(r"\b(?:al|cf|figs?|tab|vs|dr|pr|ex|no|approx|spp?|resp|[a-z])\.$", re.I)      # ce point-là n'achève pas une phrase
+EN_LECTURE, PANNES = set(), {}
+
+
+def phrases(t):
+    """[(phrase, celle d'avant)] : sans les titres ; une puce, une ligne de tableau ou une légende compte pour elle-même."""
+    out = []
+    for b in blocs(t):
+        P = []
+        for u in re.split(r"\n(?=\s*(?:[-*+]\s|\d+[.)]\s|\|))", "\n".join(l for l in b.split("\n") if not re.match(r"\s{0,3}#", l))):
+            u = re.sub(r"(?<! al)(?<! cf)([.!?…])\s*((?:\[@[^\]]*\]\s*)+)", lambda m: f" {m[2].strip()}{m[1]} ", re.sub(r"\s+", " ", u))      # « … fin. [@x] » : l'appel va avec la phrase d'avant
+            for s in re.split(r"(?<=[.!?…])\s+(?=[«\"“(*_]*\s?[A-ZÀ-ÝŒ0-9])", u.strip()):
+                if P and ABREGE.search(P[-1]): P[-1] += " " + s
+                elif s: P.append(s.strip())
+        out += [(s, P[i - 1] if i else "") for i, s in enumerate(P)]
+    return out
+
+
+def couples(pid):
+    """Chaque (phrase, référence citée) du texte actuel, avec le verdict déjà rendu s'il porte sur la même phrase et le même article."""
+    R = {r["cle"]: r | {"doi": (json.loads(r["csl"]).get("DOI") or "").strip()} for r in q("SELECT * FROM refs WHERE projet=?", pid)}; V = {(a["cle"], a["doi"], a["phrase"]): a for a in q("SELECT * FROM appuis WHERE projet=?", pid)}; out = {}
+    for x in parties(pid):
+        for s, avant in phrases(x["texte"]):
+            for k in cles(s):
+                if k in R: out.setdefault((k, s), dict(cle=k, phrase=s, avant=avant, doi=R[k]["doi"], etat=R[k]["etat"], partie=x["id"], titre=x["titre"], appui=V.get((k, R[k]["doi"], s))))
+    return list(out.values())
+
+
+def designer(phrase, k):
+    """La phrase telle que le modèle la lit : la référence jugée est marquée, les autres aussi."""
+    def marque(m): K = [x.strip()[1:] for x in m[2].split(";")]; return m[1] + ("⟦ICI⟧" if k in K else "") + ("⟦autre⟧" if any(x != k and not est_objet(x) for x in K) else "")
+    return re.sub(r"\*+|\]\((?:fig):[^)]*\)|\{#tbl:[^}]*\}|!\[", "", CITE.sub(marque, phrase)).strip()
+
+
+def lire_octets(url):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "imprimatur/0.1"}), timeout=30) as r: return r.read(20 << 20)
+
+
+def texte_article(octets):
+    """Titres, paragraphes et tableaux d'un article du NCBI, sans les appels de référence ; vide si l'éditeur ne donne pas le corps."""
+    def t(e): return "" if e.tag == "xref" and e.get("ref-type") == "bibr" else (e.text or "") + "".join(t(x) + (x.tail or "") for x in e)
+    b = ET.fromstring(octets).find(".//body")
+    return "\n\n".join(s for e in ([] if b is None else b.iter()) if e.tag in ("title", "p", "tr") and (s := re.sub(r"\s+", " ", " ".join(map(t, e)) if e.tag == "tr" else t(e)).strip()))
+
+
+def article(con, doi, lire=None, octets=None):
+    """(ce qui a été lu, texte) ; ("", "") si rien n'est lisible ; None si Europe PMC ne répond pas. Seul le DOI part ; l'article entier, quand il est libre, vient du NCBI."""
+    a = con.execute("SELECT lu, texte FROM articles WHERE doi=?", (doi.lower(),)).fetchone()
+    if a: return a["lu"], a["texte"]
+    code, r = (lire or lire_json)(EPMC + urllib.parse.quote('DOI:"%s"' % doi.replace('"', "")))
+    if code != 200: return None
+    if not isinstance((r or {}).get("resultList"), dict): return None
+    X = [x for x in r["resultList"].get("result") or [] if (x.get("doi") or "").lower() == doi.lower()]; x = max(X, key=lambda x: (x.get("isOpenAccess") == "Y", len(x.get("abstractText") or "")), default={}); net = lambda s: re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", s or ""))).strip()
+    lu, texte, garder = "résumé", net(x.get("abstractText")), True
+    if x.get("isOpenAccess") == "Y" and re.fullmatch(r"PMC\d+", x.get("pmcid") or ""):
+        try: corps = texte_article((octets or lire_octets)(NCBI + x["pmcid"][3:]))
+        except Exception as e: app.logger.warning("article libre illisible : %s", type(e).__name__); corps, garder = "", False      # le résumé sert aujourd'hui, l'article sera redemandé
+        if corps: lu, texte = "article entier", texte + "\n\n" + corps
+    if not texte: return "", ""
+    texte = net(x.get("title")) + "\n\n" + texte
+    if len(texte) > ia.LU_MAX: lu, texte = "début de l'article", texte[:ia.LU_MAX]
+    if garder:
+        with con: con.execute("INSERT OR IGNORE INTO articles VALUES(?,?,?,?)", (doi.lower(), lu, texte, maintenant()))
+    return lu, texte
+
+
+def lire_articles(db, pid, X):
+    """Un article à la fois, toutes ses phrases à la suite. Chaque verdict est gardé dès qu'il est rendu : arrêtée, la lecture reprend où elle en était."""
+    con = ouvrir(db); lus = {}
+    try:
+        for c in sorted(X, key=lambda c: c["doi"]):
+            if c["doi"] not in lus: lus = {c["doi"]: article(con, c["doi"])}; time.sleep(.4)
+            if lus[c["doi"]] is None: PANNES[pid] = "Europe PMC ne répond pas pour certains articles. Relance plus tard : rien n’est perdu."; continue
+            lu, texte = lus[c["doi"]]
+            v = ia.juger(designer(c["phrase"], c["cle"]), designer(c["avant"], ""), texte, app.config["MAGOS"], app.config["MODELE"]) if texte else dict(verdict="non vérifiable", passage="", raison="Ni résumé ni article libre chez Europe PMC.")
+            with con: con.execute("INSERT OR IGNORE INTO appuis(projet,cle,doi,phrase,verdict,passage,raison,lu,modele,quand) VALUES(?,?,?,?,?,?,?,?,?,?)", (pid, c["cle"], c["doi"], c["phrase"], v["verdict"], v["passage"], v["raison"], lu, app.config["MODELE"] if texte else None, maintenant()))
+    except Exception as e: app.logger.warning("lecture des articles arrêtée : %s", type(e).__name__); PANNES[pid] = "Le modèle local ne répond plus. Relance plus tard : ce qui est lu est gardé."
+    finally: con.close(); EN_LECTURE.discard(pid)
+
+
+@app.route("/p/<int:pid>/appuis")
+def voir_appuis(pid):
+    projet(pid, "interne", "directeur", "relecteur"); num = numeros(pid); C = couples(pid)
+    for c in C:
+        c["num"] = num.get(c["cle"]); c["html"] = Markup(CITE.sub(lambda m: m[1] + " ".join(f"<b>[{num[k]}]</b>" if k == c["cle"] else f"[{num[k]}]" for k in (x.strip()[1:] for x in m[2].split(";")) if k in num), str(escape(re.sub(r"\*+", "", c["phrase"])))))
+    L = [c for c in C if c["appui"]]; ouverts = [c for c in L if not c["appui"]["decision"]]
+    return page("appuis.html", "references", groupes=[(v, [c for c in ouverts if c["appui"]["verdict"] == v]) for v in ia.VERDICTS], tranches=[c for c in L if c["appui"]["decision"]], attente=sum(bool(c["doi"]) and not c["appui"] for c in C), total=len(C), lus=len(L),
+                sans=sorted({(c["num"], c["cle"]) for c in C if not c["doi"]}), actif=bool(app.config["MAGOS"]), modele=app.config["MODELE"], encours=pid in EN_LECTURE, panne=PANNES.get(pid))
+
+
+@app.post("/p/<int:pid>/appuis")
+def regler_appuis(pid):
+    projet(pid, "interne", "directeur"); ici = f"/p/{pid}/appuis"
+    if champ("acte") == "lire":
+        if not app.config["MAGOS"]: abort(409)
+        X = [c for c in couples(pid) if c["doi"] and not c["appui"]]
+        if X and pid not in EN_LECTURE:
+            EN_LECTURE.add(pid); PANNES.pop(pid, None); threading.Thread(target=lire_articles, args=(base(), pid, X), daemon=True).start()
+        return redirect(ici)
+    i, d = request.form.get("appui", 0, int), champ("decision")
+    if d not in ("bonne", "à revoir", ""): abort(400)
+    if not ecrire_si("UPDATE appuis SET decision=?, par=?, decide=? WHERE id=? AND projet=?", d or None, d and g.m["nom"], d and maintenant(), i, pid): abort(404)
+    return redirect(ici + f"#a{i}")
 
 
 @app.route("/p/<int:pid>/mails")
@@ -1708,7 +1817,7 @@ def page_ia(pid):
     for x in G:
         x["R"] = q("SELECT * FROM regles WHERE guide=? ORDER BY genre, id", x["id"])
         for r in x["R"]: r["deja"] = deja.get(r["jours"]) if r["genre"] == "délai" else None
-    return page("ia.html", "ia", G=G, forme=FORME | json.loads(p["forme"]), actif=bool(app.config["MAGOS"]), modele=app.config["MODELE"], encours=any(x["etat"] == "lecture en cours" for x in G), souci=request.args.get("souci"))
+    return page("ia.html", "ia", G=G, forme=FORME | json.loads(p["forme"]), actif=bool(app.config["MAGOS"]), modele=app.config["MODELE"], encours=any(x["etat"] == "lecture en cours" for x in G), citations=q("SELECT modele, count(*) n, sum(decision IS NOT NULL) tranchees, max(quand) quand FROM appuis WHERE projet=? AND modele IS NOT NULL GROUP BY modele", pid), souci=request.args.get("souci"))
 
 
 @app.post("/p/<int:pid>/ia")

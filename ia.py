@@ -37,16 +37,19 @@ def morceaux(texte, taille=7000):
     return [m for m in out if m.strip()]
 
 
-def demander(extrait, url, modele):
+def envoyer(consigne, texte, url, modele):
     """Un travail dans la file de Magos ; « cas » = ne quitte jamais la machine."""
     def appel(chemin, corps=None):
         with urllib.request.urlopen(urllib.request.Request(url + chemin, json.dumps(corps).encode() if corps else None, {"Content-Type": "application/json"}), timeout=620) as r:
             return json.load(r)
-    j = appel("/jobs", {"model": modele, "system": CONSIGNE, "prompt": extrait, "options": {"temperature": 0, "num_predict": 4000}, "timeout_s": 600, "keep_alive": "60s", "client_id": "imprimatur", "sensibilite": "cas"})
+    j = appel("/jobs", {"model": modele, "system": consigne, "prompt": texte, "options": {"temperature": 0, "num_predict": 4000}, "timeout_s": 600, "keep_alive": "60s", "client_id": "imprimatur", "sensibilite": "cas"})
     r = appel(f"/jobs/{j['uuid']}/wait?timeout=600")
     if r["status"] != "done":
         raise RuntimeError("Magos : " + r["status"])
-    return valide(r["response"])
+    return r["response"]
+
+
+def demander(extrait, url, modele): return valide(envoyer(CONSIGNE, extrait, url, modele))
 
 
 def valide(t):
@@ -80,3 +83,44 @@ def lire_guide(texte, url, modele, demander=demander):
     for m in morceaux(texte):
         r = demander(m, url, modele); brut["delais"] += r["delais"]; brut["forme"] += r["forme"]
     return trier(brut, texte)
+
+
+# --- l'article cité soutient-il la phrase ? Le modèle montre un passage, le code vérifie qu'il est bien dans l'article, une personne tranche
+VERDICTS = ("hors sujet", "ne soutient pas", "non vérifiable", "soutient")      # dans l'ordre où les regarder
+LU_MAX = 80000                                  # signes d'article donnés au modèle : environ 18 000 jetons, pour un contexte de 32 768
+CONSIGNE_APPUI = """Tu contrôles une citation dans un manuscrit scientifique : l'article cité soutient-il ce que la phrase lui fait dire ? Tu juges seulement d'après le TEXTE LU (résumé ou article entier), jamais d'après ce que tu sais par ailleurs. Le manuscrit et l'article peuvent être dans deux langues différentes.
+Dans la phrase, ⟦ICI⟧ marque la citation à juger et ⟦autre⟧ les autres articles : ne juge que ce que ⟦ICI⟧ doit appuyer.
+« passage » : la phrase du texte lu qui parle le plus directement de cette affirmation, recopiée mot pour mot dans sa langue, sans rien couper ni changer. Vide si le texte lu n'en parle pas.
+« raison » : une phrase courte, en français.
+« verdict » :
+- « soutient » : le passage dit la même chose que la phrase, même avec d'autres mots.
+- « ne soutient pas » : le passage est incompatible avec la phrase : sens inverse, autre chiffre pour la même mesure, absence de l'effet annoncé.
+- « non vérifiable » : l'article est dans le sujet, mais le texte lu ne dit rien de ce point précis. Si ta raison est « le texte ne mentionne pas » ou « ne précise pas », c'est ce verdict, jamais « ne soutient pas ».
+- « hors sujet » : l'article traite d'un tout autre sujet, sans rapport avec la phrase : sans doute une erreur de référence.
+Réponds seulement par ce JSON : {"passage": "", "raison": "", "verdict": ""}"""
+
+
+NOMBRE = r"\d+(?:[ \u202f\xa0]\d{3}\b)*(?:[.,]\d+)*"
+def ecritures(x): x = re.sub(r"\s", "", x); return {re.sub(r"[.,]", "", x), x.replace(",", ".")}      # 1 234 = 1,234 = 1234 ; 0,05 = 0.05
+def couvert(phrase):
+    """Le morceau de phrase que ⟦ICI⟧ appuie : tout, si elle est seule ; sinon ce qui la précède depuis la citation d'avant."""
+    if "⟦autre⟧" not in phrase: return phrase
+    return next((m for m in reversed(re.split(r"⟦autre⟧", phrase.split("⟦ICI⟧")[0])) if re.search(r"\w", m)), "")
+
+
+def nombres_absents(phrase, source):
+    """Nombres de la phrase que l'article lu n'écrit nulle part. « p53 » ou « IL-6 » n'en sont pas."""
+    S = set().union(*(ecritures(x) for m in (NOMBRE, r"\d+(?:[.,]\d+)?") for x in re.findall(m, source)))
+    return [x for x in re.findall(r"(?<![\w.,-])" + NOMBRE + r"(?![\w-])", phrase) if not ecritures(x) & S]
+
+
+def juger(phrase, contexte, source, url, modele, envoyer=envoyer):
+    """dict(verdict, passage, raison). Sans passage retrouvé mot pour mot dans l'article, le verdict est « non vérifiable », quoi que dise le modèle."""
+    source = source[:LU_MAX]; r = envoyer(CONSIGNE_APPUI, f"TEXTE LU :\n{source}\n\nCE QUI PRÉCÈDE LA PHRASE :\n{contexte or '(rien)'}\n\nPHRASE :\n{phrase}", url, modele)      # l'article d'abord : relu une fois pour toutes ses phrases
+    try: d = json.loads(r[r.index("{"):r.rindex("}") + 1]); v, p, m = (re.sub(r"\s+", " ", d[k]).strip() for k in ("verdict", "passage", "raison"))
+    except (ValueError, KeyError, TypeError): return dict(verdict="non vérifiable", passage="", raison="Réponse du modèle illisible.")
+    if v not in VERDICTS: return dict(verdict="non vérifiable", passage="", raison="Réponse du modèle illisible.")
+    vrai = len(plat(p).split()) >= 4 and f" {plat(p)} " in f" {plat(source)} "
+    if v in ("soutient", "ne soutient pas") and not vrai: return dict(verdict="non vérifiable", passage="", raison="Le modèle n'a pas montré de passage exact de l'article.")
+    if v == "soutient" and (N := nombres_absents(couvert(phrase), source)): v, m = "non vérifiable", f"Nombre absent du texte lu : {', '.join(N)}. {m}"
+    return dict(verdict=v, passage=p[:900] if vrai else "", raison=m[:400])

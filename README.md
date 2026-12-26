@@ -11,7 +11,7 @@ Suivi de thèse et d'article pour un service : écrire, relire, tenir les délai
 - **Figures et tableaux** numérotés seuls, légendes dans le texte, images gardées en pleine résolution. **Planches** : plusieurs images en panneaux A, B, C, avec une barre d'échelle calculée pour chacune ; aucune n'est réduite, et la planche peut se refaire.
 - **Sigles** relevés dans le texte : jamais développé, développé trop tard ou deux fois.
 - **Calendrier** à rebours depuis la fin de la phase 2, avec alertes et marge estimée.
-- **Références** : import et synchronisation Zotero (lecture seule), contrôle de l'existence, des rétractations et des écarts chez Crossref. Le contrôle ne dit pas si l'article soutient la phrase.
+- **Références** : import et synchronisation Zotero (lecture seule), contrôle de l'existence, des rétractations et des écarts chez Crossref. Avec un modèle local, la page « Ce que disent les articles cités » compare chaque phrase à l'article qu'elle cite (article entier s'il est en accès libre, sinon résumé) : autre sujet, ne le dit pas, pas vérifiable, soutient. Le passage montré est retrouvé mot pour mot dans l'article par le code, et une personne tranche.
 - **IA locale** : elle lit le guide de la faculté et propose délais et mise en forme, chaque règle avec sa phrase, vérifiée mot pour mot par le code. Une personne retient ou écarte ; l'usage est au journal. Elle n'écrit pas dans le manuscrit.
 - **Permis d'imprimer** : le bouton s'ouvre quand toutes les conditions sont remplies.
 - **Export** Word, PDF et HTML : couverture, jury, sommaire, table des figures, table des tableaux et liste des abréviations se font seuls, avec les vrais numéros de page ; ou un dossier Markdown, images et références, lisible par pandoc et par « Nouveau manuscrit ».
@@ -60,11 +60,11 @@ Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien 
 `--auth-db auth.db`, facultatif : les administrateurs d'un autre site entrent avec leur mot de passe et leur TOTP, table `users(username, password, salt, role, active, totp_secret)`. Un administrateur peut jouer chaque rôle de la thèse fictive.
 `--racine-donnees /srv/donnees` : dossier où l'administrateur peut ouvrir des lectures à l'onglet Données.
 Le service écoute en local : mettre un proxy HTTPS devant.
-L'IA passe par la file de travaux Magos (`--magos URL --modele NOM`, routes `/jobs`), un serveur maison devant llama.cpp. Pour un autre serveur, `ia.demander` est la seule fonction à changer.
+L'IA passe par la file de travaux Magos (`--magos URL --modele NOM`, routes `/jobs`), un serveur maison devant llama.cpp. Pour un autre serveur, `ia.envoyer` est la seule fonction à changer.
 
 ## Ce qui sort de la machine
 
-Les DOI, vers Crossref et doi.org. Les demandes à l'API Zotero, si une bibliothèque est reliée. Les mails, si un script d'envoi est donné. La lecture des adresses de données déclarées par l'administrateur, et les envois au service. Rien d'autre.
+Les DOI, vers Crossref et doi.org, et vers Europe PMC si l'on fait lire les articles (les articles libres sont alors demandés au NCBI) ; les phrases du manuscrit ne sortent pas. Les demandes à l'API Zotero, si une bibliothèque est reliée. Les mails, si un script d'envoi est donné. La lecture des adresses de données déclarées par l'administrateur, et les envois au service. Rien d'autre.
 Pas de données de patient ici : ni dans le texte, ni sur les images.
 
 ## Limites

@@ -97,7 +97,7 @@ def semer(con, fin=False):
         for (pid,) in con.execute("SELECT id FROM projets WHERE demo=1").fetchall():
             pa = f"(SELECT id FROM parties WHERE projet={pid})"; re = f"(SELECT id FROM relectures WHERE partie IN {pa})"; co = f"(SELECT id FROM commentaires WHERE relecture IN {re})"
             con.execute(f"UPDATE donnees SET issu=NULL WHERE projet={pid} AND origine='chemin'")      # un jeu donné par un chemin tient à ce serveur : il reste
-            for s in (f"tirages WHERE donnee IN (SELECT id FROM donnees WHERE projet={pid})", f"donnees WHERE projet={pid} AND origine!='chemin'", f"reponses WHERE commentaire IN {co}", f"commentaires WHERE relecture IN {re}", f"relectures WHERE partie IN {pa}", f"versions WHERE partie IN {pa}", f"lectures WHERE partie IN {pa}", *(f"{x} WHERE projet={pid}" for x in ("parties", "refs", "jalons", "mails", "jury", "images", "sigles", "taches", "envois", "membres"))):
+            for s in (f"tirages WHERE donnee IN (SELECT id FROM donnees WHERE projet={pid})", f"donnees WHERE projet={pid} AND origine!='chemin'", f"reponses WHERE commentaire IN {co}", f"commentaires WHERE relecture IN {re}", f"relectures WHERE partie IN {pa}", f"versions WHERE partie IN {pa}", f"lectures WHERE partie IN {pa}", *(f"{x} WHERE projet={pid}" for x in ("parties", "appuis", "refs", "jalons", "mails", "jury", "images", "sigles", "taches", "envois", "membres"))):
                 con.execute("DELETE FROM " + s)
         limite = next(d for a in (0, 1) if (d := date(date.today().year + a, 10, 31)) - date.today() > timedelta(240)); visee = limite - timedelta(156)
         while visee.weekday() > 4: visee -= timedelta(1)
@@ -160,10 +160,11 @@ def dossiers(con, racines):
 
 
 def guide(con):
-    """Démonstration sans internet ni modèle : la lecture du guide de Besançon et le contrôle Crossref du 26/12/2026, enregistrés."""
+    """Démonstration sans internet ni modèle : la lecture du guide de Besançon, le contrôle Crossref et celle des articles cités du 26/12/2026, enregistrés."""
     d = json.loads(Path(__file__).with_name("demo.json").read_text())
     with con:
         for cle, (etat, detail) in d["refs"].items(): con.execute("UPDATE refs SET etat=?, detail=?, verifie=? WHERE projet=1 AND cle=?", (etat, detail, d["quand"], cle))
+        con.executemany("INSERT OR IGNORE INTO appuis(projet,cle,doi,phrase,verdict,passage,raison,lu,modele,quand) VALUES(1,?,?,?,?,?,?,?,?,?)", [(*(a[k] for k in ("cle", "doi", "phrase", "verdict", "passage", "raison", "lu", "modele")), d["quand"]) for a in d["appuis"]])
         if con.execute("SELECT 1 FROM guides WHERE projet=1").fetchone(): return
         i = con.execute("INSERT INTO guides(projet,nom,texte,quand,etat,modele,ecartees) VALUES(1,?,'',?,'lu',?,0)", (d["nom"], d["quand"], d["modele"])).lastrowid
         con.executemany("INSERT INTO regles(guide,genre,champ,valeur,libelle,jours,citation,etat) VALUES(?,?,?,?,?,?,?,'proposée')", [(i, *(r[k] for k in ("genre", "champ", "valeur", "libelle", "jours", "citation"))) for r in d["regles"]])
