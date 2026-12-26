@@ -315,6 +315,11 @@ A.app.config["SANS_TOTP"] = False; assert k.get("/").status_code == 401 and entr
 # démonstration publique : une copie par visiteur, rien ne sort
 sys.path.insert(0, str(A.Path(A.__file__).with_name("demo"))); import presenter
 (d / "pr").mkdir(); (d / "pr" / "m.md").write_text("---\ntitle: Secret paper\nauthor: X\n---\n\n# Introduction\n\nA hidden result.\n"); garde_ = dict(A.app.config); _, mf = presenter.preparer(d / "pr" / "m.md", "X", d / "priv" / "base"); mp = mf.read_text().strip(); A.app.config.update(garde_); assert mf.parent != d / "priv" / "base" and mp not in (d / "priv" / "base" / "compte.json").read_text() and oct(mf.stat().st_mode)[-2:] == "00"
+# Figures : l'image, le tableau entier sous son titre, les tableaux sans titre, et le lien vers le bon paragraphe
+r = P["Résumé"]; con.execute("INSERT INTO versions(partie,n,texte,quand) VALUES(?,(SELECT coalesce(max(n),0)+1 FROM versions WHERE partie=?),'Un.\n\n| nu | x |\n|---|---|\n| sans titre | 7 |','2026-01-01T00:00:00')", (r, r)); con.commit(); h = I.lire("/p/1/figures").get_data(as_text=True)
+assert 'src="/p/1/figure/deroule"' in h and 'href="/p/1/figure/deroule">voir en grand' in h and h.count("<table>") == 2 and "<td>54</td>" in h and "Tableaux sans titre" in h and f'/partie/{r}#p1"' in h and 'id="p1"' in I.lire(f"/p/1/partie/{r}").get_data(as_text=True)
+con.execute("DELETE FROM versions WHERE partie=? AND quand='2026-01-01T00:00:00'", (r,)); con.commit()
+
 # l'article cité soutient-il la phrase ? Découpe en phrases, garde-fous du code, pannes, reprise, avis d'une personne
 assert [s for s, _ in A.phrases("# T\n\nVu par Khong et al. [@k] et p. ex.\n**ici**. « Oui » dit-il. [@a; @b] Fin [@c].\n\n- puce [@e].\n- autre [@f; @fig:x]\n\n| 12 % [@g] | non |")] == ["Vu par Khong et al. [@k] et p. ex. **ici**.", "« Oui » dit-il [@a; @b].", "Fin [@c].", "- puce [@e].", "- autre [@f; @fig:x]", "| 12 % [@g] | non |"]
 assert [ia.couvert(x) for x in ("A 1 ⟦ICI⟧ et 2.", "Un tiers ⟦autre⟧⟦ICI⟧, et 624 ⟦autre⟧.", "Un 5 ⟦autre⟧, un 6 ⟦ICI⟧.")] == ["A 1 ⟦ICI⟧ et 2.", "Un tiers ", ", un 6 "]

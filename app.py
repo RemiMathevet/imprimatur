@@ -1007,18 +1007,22 @@ def voir_mails(pid):
 
 
 # --- figures et tableaux
+def est_tableau(b): return bool(re.match(r"\s*\|.*\n\s*\|[-:| ]+\|\s*(\n|$)", b))
+
+
 def figures_de(pid):
     P, num, I = parties(pid), numeros(pid), images(pid); appels = {k for x in P for k in cles(x["texte"], objets=True)}
     O = [o[0] for x in P for b in blocs(x["texte"]) if (o := objet(b))]
-    return [dict(cle=o[0], double=O.count(o[0]) > 1, fig=o[0][0] == "f", n=num[o[0]], legende=o[1], titre=x["titre"], partie=x["id"], appele=o[0] in appels, manque=o[0][0] == "f" and o[0][4:] not in I) for x in P for b in blocs(x["texte"]) if (o := objet(b))]
+    return [dict(cle=o[0], bloc=i, tableau=B[i + 1] if o[0][0] == "t" and est_tableau("".join(B[i + 1:i + 2])) else "", double=O.count(o[0]) > 1, fig=o[0][0] == "f", n=num[o[0]], legende=o[1], titre=x["titre"], partie=x["id"], appele=o[0] in appels, manque=o[0][0] == "f" and o[0][4:] not in I) for x in P for B in [blocs(x["texte"])] for i, b in enumerate(B) if (o := objet(b))]
 
 
 @app.route("/p/<int:pid>/figures")
 def voir_figures(pid):
     projet(pid); F = figures_de(pid); num = numeros(pid); prises = {f["cle"][4:] for f in F if f["fig"]}
-    for f in F: f["html"] = rendre(f"![{f['legende']}]({f['cle']})" if f["fig"] else f"Table: {f['legende']} {{#{f['cle']}}}", num)
+    for f in F: f["html"] = rendre(f"![{f['legende']}]({f['cle']})" if f["fig"] else f"Table: {f['legende']} {{#{f['cle']}}}\n\n{f['tableau']}", num)
+    nus = [dict(html=rendre(b, num), bloc=i, titre=x["titre"], partie=x["id"]) for x in parties(pid) for B in [blocs(x["texte"])] for i, b in enumerate(B) if est_tableau(b) and not (i and (o := objet(B[i - 1])) and o[0][0] == "t")]
     planches = [i | {"sources": json.loads(i["recette"])["images"]} for i in images(pid).values() if i["recette"]]
-    return page("figures.html", "figures", F=F, planches=planches, libres=[i for c, i in sorted(images(pid).items()) if c not in prises], souci=request.args.get("souci"), ajoutee=request.args.get("ajoutee"))
+    return page("figures.html", "figures", F=F, nus=nus, planches=planches, libres=[i for c, i in sorted(images(pid).items()) if c not in prises], souci=request.args.get("souci"), ajoutee=request.args.get("ajoutee"))
 
 
 @app.post("/p/<int:pid>/figures")
