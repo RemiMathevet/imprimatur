@@ -2,6 +2,7 @@
 import hashlib
 import json
 import random
+import re
 import shutil
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -154,7 +155,7 @@ def dossiers(con, racines):
     """Démonstration publique : chaque dossier d'images du serveur devient un jeu de la thèse, donné par son chemin."""
     for d in sorted(d for r in racines for d in Path(r).iterdir() if d.is_dir()):
         taille, *_ = donnees.mesurer(d); q = datetime.now().isoformat(timespec="seconds"); c = d / "credits.txt"
-        con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,licence,taille,quand,vu,etat) VALUES(1,?,'brute','chemin',?,?,?,?,?,'lu')", (f"{d.name.replace('_', ' ')} : images publiques", str(d), "voir credits.txt" if c.is_file() else None, taille, q, q))
+        con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,licence,taille,quand,vu,etat) VALUES(1,?,'brute','chemin',?,?,?,?,?,'lu')", (f"{d.name.replace('_', ' ')} : images publiques", str(d), ", ".join(dict.fromkeys(re.findall(r"CC0|CC BY[A-Z-]* \d\.\d", c.read_text()))) if c.is_file() else None, taille, q, q))
     con.commit()
 
 
