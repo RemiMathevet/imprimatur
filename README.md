@@ -31,3 +31,7 @@ Pas de données de patient ici : ni dans le texte, ni sur les images.
 ## Limites
 
 Les délais livrés viennent du guide de Besançon (2025) ; ils se changent dans la page. Pas encore là : création des comptes et des projets, sommaire automatique, assemblage de panels, commentaires de l'IA sur le texte.
+
+## Licence
+
+Apache 2.0, voir [LICENSE](LICENSE).
