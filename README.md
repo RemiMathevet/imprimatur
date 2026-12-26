@@ -63,6 +63,8 @@ Les délais livrés viennent du guide de Besançon (2025) ; ils se changent dans
 
 `demo/deployer.sh utilisateur@serveur nom.public` construit l'image et la lance sans internet ni réseau local, racine en lecture seule, données en mémoire. L'IA, Crossref, Zotero et les mails y sont coupés.
 
+Pour montrer un vrai manuscrit sans le publier : `python demo/presenter.py manuscrit.md "Prénom Nom" demo-prive/base`, puis `demo/deployer.sh utilisateur@serveur nom.public demo-prive/base`. Il n'est visible que du compte « presentation », dont le mot de passe reste dans `demo-prive/mot_de_passe.txt`.
+
 ## Licence
 
 Apache 2.0, voir [LICENSE](LICENSE).

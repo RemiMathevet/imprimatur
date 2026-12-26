@@ -2,6 +2,7 @@
 *.db-*
 figures/
 publis.json
+demo-prive/
 secret.key
 donnees/
 sauvegardes/

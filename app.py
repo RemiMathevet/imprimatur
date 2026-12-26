@@ -22,7 +22,7 @@ from PIL import Image
 import document, donnees, ia, importer, planche, porte, sigles
 
 app = Flask(__name__)
-app.config.update(MAX_CONTENT_LENGTH=40 << 20, DB=str(Path(__file__).with_name("imprimatur.db")), AUTH_DB=None, HOTE="", MAIL_SCRIPT=None, MAIL_A=None, MAGOS=None, MODELE=None, RACINES=[], RACINES_DONNEES=[], VISITES=None, PIXELS=80_000_000)
+app.config.update(MAX_CONTENT_LENGTH=40 << 20, DB=str(Path(__file__).with_name("imprimatur.db")), AUTH_DB=None, HOTE="", MAIL_SCRIPT=None, MAIL_A=None, MAGOS=None, MODELE=None, RACINES=[], RACINES_DONNEES=[], VISITES=None, PRIVE=None, PIXELS=80_000_000)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projets(id INTEGER PRIMARY KEY, titre TEXT NOT NULL, type TEXT, des TEXT, phase2_debut TEXT, limite TEXT NOT NULL, visee TEXT NOT NULL, demo INTEGER DEFAULT 0, forme TEXT NOT NULL DEFAULT '{}', pieces TEXT NOT NULL DEFAULT '{}', permis TEXT, zotero TEXT);
@@ -119,7 +119,8 @@ def maintenant(): return datetime.now().isoformat(timespec="seconds")
 
 
 def chercher(identifiant):
-    """Compte d'Imprimatur (clé ou mail), sinon administrateur du hub avec son TOTP. En démonstration, un seul compte."""
+    """Compte d'Imprimatur (clé ou mail), sinon administrateur du hub avec son TOTP. En démonstration : le compte affiché, et au besoin un compte de présentation."""
+    if (v := app.config["PRIVE"]) and identifiant == v["cle"]: return {"cle": v["cle"], "mdp": v["mdp"], "sel": "argon2", "admin": True, "lecture": False, "nom": v["cle"]}
     if app.config["VISITES"]: return {"cle": "soffoet", "mdp": hashlib.sha256(b"-soffoet").hexdigest(), "sel": "-", "admin": True, "lecture": False, "nom": "soffoet"} if identifiant == "soffoet" else None
     con = ouvrir(app.config["DB"])
     try: c = con.execute("SELECT * FROM comptes WHERE (cle=? OR mail=?) AND actif=1 AND mdp IS NOT NULL", (identifiant, identifiant.lower())).fetchone()
@@ -160,14 +161,15 @@ def _auth():
 
 
 def ouvrir_visite():
-    """Chaque visiteur a sa copie : personne ne voit ce qu'un autre écrit ou envoie. Les plus anciennes s'effacent."""
-    R, c = Path(app.config["VISITES"]), request.cookies.get("visite", ""); d = R / c
+    """Chaque visiteur a sa copie : personne ne voit ce qu'un autre écrit ou envoie. Les plus anciennes s'effacent.
+    Le compte de présentation a sa base et ses copies à part : un cookie de visite ne passe pas d'un compte à l'autre."""
+    v = app.config["PRIVE"]; D = Path(v["db"] if v and g.compte == v["cle"] else app.config["DB"]); R, c = D.parent / "visites", request.cookies.get("visite", ""); d = R / c
     if not re.fullmatch(r"[0-9a-f]{32}", c) or not d.is_dir():
         for vieux in sorted((x for x in R.iterdir() if x.is_dir()), key=lambda x: x.stat().st_mtime):
             if len([*R.iterdir()]) < 150 and shutil.disk_usage(R).free > 100 << 20: break
             shutil.rmtree(vieux, ignore_errors=True)
-        g.nouvelle = c = secrets.token_hex(16); shutil.copytree(Path(app.config["DB"]).parent, R / c, ignore=lambda *_: [R.name, "secret.key"]); d = R / c
-    os.utime(d); g.visite = str(d / Path(app.config["DB"]).name)
+        g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key"]); d = R / c
+    os.utime(d); g.visite = str(d / D.name)
 
 
 @app.after_request
@@ -1444,7 +1446,7 @@ def remettre(pid):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=app.config["DB"]); ap.add_argument("--auth-db", help="hub facultatif : ses administrateurs entrent avec leur mot de passe et leur TOTP"); ap.add_argument("--admin", metavar="NOM", help="crée un compte administrateur et affiche son lien d'activation"); ap.add_argument("--port", type=int, default=5103); ap.add_argument("--hote", default="")
-    ap.add_argument("--mail-script"); ap.add_argument("--mail-a"); ap.add_argument("--magos"); ap.add_argument("--modele", default="Qwen4-35B-direct"); ap.add_argument("--ecoute", default="127.0.0.1"); ap.add_argument("--racine-export", action="append", default=[], help="dossier où l'envoi au service a le droit d'écrire"); ap.add_argument("--racine-donnees", action="append", default=[], help="dossier où l'onglet Données a le droit de lire"); ap.add_argument("--demo", action="store_true", help="démonstration publique : une copie par visiteur, rien ne sort"); ap.add_argument("--semer", action="store_true")
+    ap.add_argument("--mail-script"); ap.add_argument("--mail-a"); ap.add_argument("--magos"); ap.add_argument("--modele", default="Qwen4-35B-direct"); ap.add_argument("--ecoute", default="127.0.0.1"); ap.add_argument("--racine-export", action="append", default=[], help="dossier où l'envoi au service a le droit d'écrire"); ap.add_argument("--racine-donnees", action="append", default=[], help="dossier où l'onglet Données a le droit de lire"); ap.add_argument("--demo", action="store_true", help="démonstration publique : une copie par visiteur, rien ne sort"); ap.add_argument("--demo-prive", metavar="DOSSIER", help="préparé par demo/presenter.py : un second compte de démonstration, pour montrer un vrai manuscrit"); ap.add_argument("--semer", action="store_true")
     a = ap.parse_args()
     if a.semer:
         import maquette
@@ -1457,6 +1459,10 @@ if __name__ == "__main__":
     if a.demo:
         import maquette
         v = Path(a.db).parent / "visites"; v.mkdir(exist_ok=True); app.config.update(VISITES=str(v), PIXELS=20_000_000, MAX_CONTENT_LENGTH=8 << 20, MAGOS=None, MAIL_SCRIPT=None)
-        with ouvrir(a.db) as c: maquette.semer(c); maquette.guide(c)
+        if a.demo_prive:
+            d = Path(a.db).parent.parent / "prive"; shutil.rmtree(d, ignore_errors=True); shutil.copytree(a.demo_prive, d); (d / "visites").mkdir(exist_ok=True)
+            app.config["PRIVE"] = json.loads((d / "compte.json").read_text()) | {"db": str(d / "demo.db")}; (d / "compte.json").unlink()
+        for x in (a.db, *([app.config["PRIVE"]["db"]] if app.config["PRIVE"] else [])):
+            with ouvrir(x) as c: maquette.semer(c); maquette.guide(c)
     installer(); os.chmod(a.db, 0o600)                       # la base peut porter une clé Zotero
     app.run(host=a.ecoute, port=a.port, threaded=True)

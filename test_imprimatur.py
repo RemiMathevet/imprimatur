@@ -226,9 +226,15 @@ cp = A.Path(base).with_name("donnees") / un("SELECT copie FROM donnees WHERE id=
 g_ = [l.split(";")[1:] for l in next(f for f in A.Path(base).with_name("donnees").glob("*.csv") if f.read_text().startswith("lame;lecteur_1")).read_text().split()[1:]]; po = sum(a == b for a, b in g_) / 120; p1, p2 = (sum(x[i] == "bas" for x in g_) / 120 for i in (0, 1)); pe = p1 * p2 + (1 - p1) * (1 - p2); assert len(g_) == 120 and round((po - pe) / (1 - pe), 2) == .61
 
 # démonstration publique : une copie par visiteur, rien ne sort
+sys.path.insert(0, str(A.Path(A.__file__).with_name("demo"))); import presenter
+(d / "pr").mkdir(); (d / "pr" / "m.md").write_text("---\ntitle: Secret paper\nauthor: X\n---\n\n# Introduction\n\nA hidden result.\n"); garde_ = dict(A.app.config); _, mf = presenter.preparer(d / "pr" / "m.md", "X", d / "priv" / "base"); mp = mf.read_text().strip(); A.app.config.update(garde_); assert mf.parent != d / "priv" / "base" and mp not in (d / "priv" / "base" / "compte.json").read_text() and oct(mf.stat().st_mode)[-2:] == "00"
 dd = d / "demo"; (dd / "visites").mkdir(parents=True); m = A.ouvrir(dd / "demo.db"); maquette.semer(m); maquette.guide(m); m.close(); A.app.config.update(DB=str(dd / "demo.db"), VISITES=str(dd / "visites"), MAGOS=None); A.app.config["PORTE"].echecs.clear()
 z = A.app.test_client(); assert entrer(z, "soffoet", "soffoet").status_code == 303 and z.get("/").status_code == 200 and entrer(A.app.test_client(), "chef", "chef", code(OTP, 1)).status_code == 401
 V, W = client("soffoet"), client("soffoet"); V.lire("/"); W.lire("/"); V.poster("/p/1/proprietes", acte="titre", titre="Titre de V", langue="fr"); assert b"Titre de V" in V.lire("/").data and b"Titre de V" not in W.lire("/").data and len(list((dd / "visites").iterdir())) == 3
 assert V.poster("/p/1/references", acte="verifier").status_code == 403 and V.lire("/destinations").status_code == 403 and "rétractée" in V.lire("/p/1/references").get_data(as_text=True) and "Interligne de 1,5" in V.lire("/p/1/ia").get_data(as_text=True)
 for u in ("/", "/nouveau", "/archives", "/p/1", "/p/1/figures", "/p/1/planche", "/p/1/sigles", "/p/1/permis", "/p/1/mails", "/p/1/envoyer", "/p/1/proprietes"): assert V.lire(u).status_code == 200, u
+# compte de présentation : seul à voir le vrai manuscrit, même dans un navigateur qui passe d'un compte à l'autre
+(d / "priv" / "base" / "visites").mkdir(); A.app.config["PRIVE"] = json.loads((d / "priv" / "base" / "compte.json").read_text()) | {"db": str(d / "priv" / "base" / "demo.db")}; k = A.app.test_client(); vu = lambda k: "Secret paper" in k.get("/").get_data(as_text=True)
+assert entrer(k, "presentation", "soffoet", ip="8").status_code == 401 and entrer(k, "presentation", mp, ip="8").status_code == 303 and vu(k) and k.get("/p/2").status_code == 200 and "presentation" not in A.app.test_client().get("/connexion").get_data(as_text=True)
+k.post("/deconnexion", headers={"Origin": "http://localhost"}); entrer(k, "soffoet", "soffoet", ip="8"); assert not vu(k) and k.get("/p/2").status_code == 404 and k.get("/p/1").status_code == 200
 print("OK")
