@@ -18,7 +18,9 @@ def preparer(manuscrit, nom, sortie, refs=None):
     A.app.config.update(DB=str(d / "demo.db")); con = A.ouvrir(d / "demo.db"); maquette.semer(con)
     pid, = synchro.synchro({"manuscrits": [{"fichier": str(Path(manuscrit).resolve()), "membres": [{"nom": nom, "role": "interne", "compte": CLE}]}]})
     if refs:
-        s = sqlite3.connect(f"file:{refs}?mode=ro", uri=True); con.executemany("UPDATE refs SET etat=?, detail=?, verifie=? WHERE projet=? AND csl=?", [(e, x, v, pid, c) for e, x, v, c in s.execute("SELECT etat, detail, verifie, csl FROM refs WHERE verifie IS NOT NULL")])
+        s = sqlite3.connect(f"file:{refs}?mode=ro", uri=True)
+        try: con.executemany("UPDATE refs SET etat=?, detail=?, verifie=? WHERE projet=? AND csl=?", [(e, x, v, pid, c) for e, x, v, c in s.execute("SELECT etat, detail, verifie, csl FROM refs WHERE verifie IS NOT NULL")])
+        finally: s.close()
     con.execute("UPDATE projets SET source=NULL WHERE id=?", (pid,)); con.commit(); con.execute("PRAGMA wal_checkpoint(TRUNCATE)"); con.close()
     mdp = mdp_f.read_text().strip() if mdp_f.exists() else "-".join(secrets.token_hex(2) for _ in range(5))      # 80 bits ; gardé d'une préparation à l'autre
     with open(os.open(mdp_f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: f.write(mdp + "\n")

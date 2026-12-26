@@ -50,9 +50,12 @@ def lire(texte, images=None, refs=None, cle_libre=None):
     apres = sum(V) > 0                                                          # ce manuscrit met ses titres sous les tableaux ; ici ils passent au-dessus
 
     def citer(m):
-        N = []
-        for x in re.split(r", ?", m[1]): a, *b = [int(v) for v in re.split("[–-]", x.strip())]; N += range(a, (b[0] if b else a) + 1)
-        return "[" + "; ".join("@" + cles[n - 1] for n in N) + "]" if N and all(1 <= n <= len(cles) for n in N) else m[0]
+        N, plafond = [], max(len(cles), 200)
+        for x in re.split(r", ?", m[1]):
+            a, *b = [int(v) for v in re.split("[–-]", x.strip())]; f = b[0] if b else a
+            if not 1 <= a <= f <= len(cles) or len(N) + f - a + 1 > plafond: return m[0]
+            N += range(a, f + 1)
+        return "[" + "; ".join("@" + cles[n - 1] for n in N) + "]" if N else m[0]
     num = {}; tables = set()                                                    # n° imprimé → clé de l'image ; n° des tableaux repris
 
     def objets(corps):

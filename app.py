@@ -183,7 +183,7 @@ def _auth():
     liaison_ = request.endpoint in ("liaison", "regler_figures") and "X-Liaison" in request.headers      # Ocularium, au nom d'un compte
     if request.method == "POST" and not liaison_:                # une requête venue du site, sinon rien
         src = urllib.parse.urlparse(request.headers.get("Origin") or request.headers.get("Referer") or "").netloc
-        if not src or src not in {request.host, app.config["HOTE"]}: abort(403)      # « Origin: null » vient d'une page isolée : pas du site
+        if not src or src not in {request.host, *app.config["HOTE"].split()}: abort(403)      # « Origin: null » vient d'une page isolée : pas du site
     if request.endpoint in ("connexion", "deconnexion", "static", "invitation", "ouvrir_lien", "sortie"): return
     c = par_liaison() if liaison_ else app.config["PORTE"].qui()
     if not c: return app.config["PORTE"].refuser()
@@ -193,17 +193,28 @@ def _auth():
     if app.config["VISITES"]: ouvrir_visite()
 
 
+VISITE_VERROU = threading.Lock()
+
+
 def ouvrir_visite():
     """Chaque visiteur a sa copie : personne ne voit ce qu'un autre écrit ou envoie. Les plus anciennes s'effacent.
     Le compte de présentation a sa base et ses copies à part : un cookie de visite ne passe pas d'un compte à l'autre."""
     v = app.config["PRIVE"]; D = Path(v["db"] if v and g.compte == v["cle"] else app.config["DB"]); R, c = D.parent / "visites", g.get("visiteur", request.cookies.get("visite", "")); d = R / c
     if not re.fullmatch(r"[0-9a-f]{32}", c) or not d.is_dir():
         if "visiteur" in g: abort(401)      # Ocularium demande pour une copie effacée : il renverra la personne ici
-        for vieux in sorted((x for x in R.iterdir() if x.is_dir()), key=lambda x: x.stat().st_mtime):
-            if len([*R.iterdir()]) < 150 and shutil.disk_usage(R).free > 100 << 20: break
-            shutil.rmtree(vieux, ignore_errors=True)
-        g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key"]); d = R / c
-    os.utime(d); g.visite = str(d / D.name)
+        with VISITE_VERROU:
+            vieux_ = []
+            for x in R.iterdir():
+                try:
+                    if x.is_dir(): vieux_.append((x.stat().st_mtime, x))
+                except FileNotFoundError: pass
+            for _, vieux in sorted(vieux_):
+                if len([*R.iterdir()]) < 150 and shutil.disk_usage(R).free > 100 << 20: break
+                shutil.rmtree(vieux, ignore_errors=True)
+            g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key"]); d = R / c
+    try: os.utime(d)
+    except FileNotFoundError: pass
+    g.visite = str(d / D.name)
 
 
 @app.after_request
@@ -211,7 +222,7 @@ def _entetes(r):
     r.headers["Cache-Control"] = "private, no-store"
     r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; form-action 'self' " + app.config["OCULARIUM"]      # la connexion peut mener à Ocularium
     r.headers["X-Content-Type-Options"] = "nosniff"; r.headers["Referrer-Policy"] = "same-origin"      # un lien d'activation ne fuit pas
-    if g.get("nouvelle"): r.set_cookie("visite", g.nouvelle, samesite="Lax", httponly=True, secure=request.host == app.config["HOTE"])
+    if g.get("nouvelle"): r.set_cookie("visite", g.nouvelle, samesite="Lax", httponly=True, secure=app.config["PORTE"].sur())
     return r
 
 
@@ -472,7 +483,7 @@ def conseils_date(d):
 # ---------- mails ----------
 def mail(p, a, objet, corps, lien):
     """Journal dans la base ; envoi réel seulement vers MAIL_A (maquette), sans pièce jointe, MAILS_JOUR par jour au plus."""
-    corps = f"{corps}\n\n{'https://' + app.config['HOTE'] + lien if app.config['HOTE'] else lien}"
+    corps = f"{corps}\n\n{'https://' + app.config['HOTE'].split()[0] + lien if app.config['HOTE'] else lien}"
     deja = un("SELECT count(*) c FROM mails WHERE quand>=? AND parti LIKE 'envoyé%'", date.today().isoformat())["c"]
     actif = app.config["MAIL_SCRIPT"] and app.config["MAIL_A"]
     parti = "envoi en cours" if actif and deja < MAILS_JOUR else "non envoyé : plafond du jour atteint" if actif else "non envoyé : envoi coupé"
@@ -488,9 +499,9 @@ def _envoyer(db, i, objet, corps):
     except Exception as e:                      # jamais le détail : il peut contenir l'adresse ou un identifiant
         etat = f"échec de l'envoi ({type(e).__name__})"
     con = ouvrir(db)
-    with con:
-        con.execute("UPDATE mails SET parti=? WHERE id=?", (etat, i))
-    con.close()
+    try:
+        with con: con.execute("UPDATE mails SET parti=? WHERE id=?", (etat, i))
+    finally: con.close()
 
 
 # ---------- références ----------
@@ -589,6 +600,7 @@ EN_COURS = set()
 
 
 def verifier(db, pid):
+    con = None
     try:
         con = ouvrir(db)
         for r in con.execute("SELECT * FROM refs WHERE projet=? ORDER BY id", (pid,)).fetchall():
@@ -596,8 +608,8 @@ def verifier(db, pid):
             with con:
                 con.execute("UPDATE refs SET etat=?, detail=?, verifie=? WHERE id=? AND csl=?", (etat, detail, maintenant(), r["id"], r["csl"]))
             time.sleep(1)                       # Crossref limite les demandes rapprochées
-        con.close()
     finally:
+        if con is not None: con.close()
         EN_COURS.discard(pid)
 
 
@@ -661,7 +673,7 @@ def comme(pid):
     p = projet(pid)
     if not (jouable(p) and champ("membre") in {str(m["id"]) for m in g.membres}):
         abort(403)
-    r = redirect(f"/p/{pid}"); r.set_cookie("comme", champ("membre"), samesite="Lax", httponly=True, secure=request.host == app.config["HOTE"])
+    r = redirect(f"/p/{pid}"); r.set_cookie("comme", champ("membre"), samesite="Lax", httponly=True, secure=app.config["PORTE"].sur())
     return r
 
 
@@ -887,7 +899,7 @@ def regler_refs(pid):
     if acte == "oublier":
         ecrire("UPDATE projets SET zotero=NULL WHERE id=?", pid); return redirect(ici)
     if acte == "retirer":
-        ecrire("DELETE FROM refs WHERE id=? AND projet=?", int(champ("ref")), pid); return redirect(ici)
+        ecrire("DELETE FROM refs WHERE id=? AND projet=?", request.form.get("ref", 0, int), pid); return redirect(ici)
     if acte == "doi":
         doi = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:\s*)", "", champ("doi"), flags=re.I); code, r = lire_json("https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="")) if doi else (404, None)
         if code != 200: return redirect(ici + ("?souci=doi" if code == 404 else "?souci=panne"))
@@ -1150,7 +1162,7 @@ def page_donnees(pid):
                 lieu = re.sub(r"[^\w.() -]+", "_", Path(f.filename.replace("\\", "/")).name)[-120:]; x = deposer(f.read(), lieu)
             elif not lieu: raise donnees.Refus("Donne le chemin ou l'adresse.")
             elif o == "nominatif": x = {"etat": "jamais ouvert"}
-            elif o == "adresse" and (urllib.parse.urlparse(lieu if "//" in lieu else "//" + lieu).username): raise donnees.Refus("Adresse à écrire sans identifiant ni mot de passe.")
+            elif o == "adresse" and ((u := urllib.parse.urlparse(lieu if "//" in lieu else "//" + lieu)).username or u.password or "@" in u.netloc): raise donnees.Refus("Adresse à écrire sans identifiant ni mot de passe.")
             else: x = releve(o, lieu)
             if suspect(lieu, champ("nom")): raise donnees.Refus("Le nom ou le chemin contient ce qui ressemble à un numéro d'examen ou de sécurité sociale.")
             issu = request.form.get("issu", 0, int) or None; issu and la_donnee(pid, issu)
@@ -1177,12 +1189,18 @@ def page_donnee(pid, did):
             else: ecrire("UPDATE donnees SET etat=?, vu=? WHERE id=?", "inchangé" if meme else "changé", maintenant(), did)
             return redirect(ici)
         if acte == "remplacer" and d["origine"] == "fichier" and (f := request.files.get("fichier")) and f.filename:
-            x = deposer(f.read(), f.filename); ecrire("UPDATE donnees SET copie=?, taille=?, sha=?, vu=? WHERE id=?", x["copie"], x["taille"], x["sha"], maintenant(), did); return redirect(ici)
-        if lisible: T = donnees.sain(octets_de(d), d["lieu"])
+            lieu = re.sub(r"[^\w.() -]+", "_", Path(f.filename.replace("\\", "/")).name)[-120:]
+            if suspect(lieu): raise donnees.Refus("Le nom ou le chemin contient ce qui ressemble à un numéro d'examen ou de sécurité sociale.")
+            x = deposer(f.read(), lieu); ancien = d["copie"]
+            ecrire("UPDATE donnees SET lieu=?, copie=?, taille=?, sha=?, vu=? WHERE id=?", lieu, x["copie"], x["taille"], x["sha"], maintenant(), did)
+            if ancien and ancien != x["copie"] and not un("SELECT 1 FROM donnees WHERE copie=?", ancien): (dossier_donnees() / ancien).unlink(missing_ok=True)
+            return redirect(ici)
+        brut = octets_de(d) if lisible else None
+        if lisible: T = donnees.sain(brut, d["lieu"])
         if acte in ("tableau", "refaire") and T:
             t = next((t for t in tirages(pid) if t["id"] == request.form.get("tirage", 0, int)), None) if acte == "refaire" else dict(partie=request.form.get("partie", 0, int), feuille=request.form.get("feuille", ""), colonnes=json.dumps(request.form.getlist("colonne", int)))
             if not t or t["feuille"] not in T: abort(400)
-            if d["sha"] != hashlib.sha256(octets_de(d)).hexdigest(): raise donnees.Refus("Les données ont changé : adopte d'abord la nouvelle version.")
+            if d["sha"] != hashlib.sha256(brut).hexdigest(): raise donnees.Refus("Les données ont changé : adopte d'abord la nouvelle version.")
             partie(pid, t["partie"]); texte = next(x["texte"] for x in parties(pid) if x["id"] == t["partie"]); n = next(x["n"] for x in parties(pid) if x["id"] == t["partie"]); md_ = donnees.markdown(T, t["feuille"], json.loads(t["colonnes"]), LIGNES_TABLEAU)
             if acte == "tableau":
                 debut = "d-" + (re.sub(r"[^a-z0-9]+", "-", simple(d["nom"])).strip("-")[:30] or "jeu"); cle, i = debut, 1; prises = {f["cle"] for f in figures_de(pid)}
@@ -1343,7 +1361,7 @@ def titre_court(l): return re.split(r"(?<=[^\W\d]{2})\. (?=[A-ZÀ-Ý0-9])", l, m
 
 def produire(p, fmt):
     """(octets, nom du fichier) du manuscrit entier. Le zip est fait pour travailler ailleurs, puis revenir par /retour : jamais de données brutes ni nominatives."""
-    pid = p["id"]; num, P = numeros(pid), parties(pid); nomf = f"{re.sub(r'[^a-z0-9]+', '-', simple(p['titre']))[:60].strip('-')}.{fmt}"
+    pid = p["id"]; num, P = numeros(pid), parties(pid); nomf = f"{re.sub(r'[^a-z0-9]+', '-', simple(p['titre']))[:60].strip('-') or 'manuscrit'}.{fmt}"
     if fmt == "zip":                            # tout le manuscrit hors de l'outil : texte, images, références, lisible par pandoc et par /nouveau
         out, I = io.BytesIO(), images(pid); chemin = lambda m: f"](figures/{m[1]}.{I[m[1]]['fichier'].rsplit('.')[-1]}){{#fig:{m[1]}}}" if m[1] in I else m[0]
         tete = "".join(f"{k}: {json.dumps(v, ensure_ascii=False)}\n" for k, v in (("title", p["titre"]), ("author", p["auteurs"] or interne()["nom"]), ("affiliations", p["des"])) if v)
@@ -1362,7 +1380,7 @@ def produire(p, fmt):
                     except (donnees.Refus, OSError) as e: restees.append(f"- {d['nom']} : {e if isinstance(e, donnees.Refus) else 'fichier illisible'}\n")
                 z.writestr("donnees/MANIFEST.tsv", manifeste(D, S))
             z.writestr("imprimatur.json", json.dumps({"parties": empreintes([(x["titre"], x["texte"]) for x in P]), "donnees": S, "chiffres": {f"stat:{n}.{k}": v for n, a in analyses(pid).items() for k, v in a["R"]["chiffres"].items()}}))
-            if shutil.which("soffice"): z.writestr("manuscrit.docx", document.convertir(travail(p, [(x["titre"], x["texte"]) for x in P]), "docx").getvalue())
+            if shutil.which("soffice"): z.writestr("manuscrit.docx", document.convertir(travail(p, [(x["titre"], x["texte"]) for x in P]), "docx", section=None).getvalue())
             z.writestr("LISEZMOI.txt", LISEZMOI + ("\nRestées au service :\n" + "".join(restees) if restees else ""))
         return out.getvalue(), nomf
     s = style(p); large = int((21 - 2 * s["marge"]) / 2.54 * 96); R = {r["cle"]: json.loads(r["csl"]) for r in q("SELECT cle, csl FROM refs WHERE projet=?", pid)}; titres = []
@@ -1374,11 +1392,12 @@ def produire(p, fmt):
         titres.append((1, f"t{len(titres)}", x["titre"])); a = titres[-1][1]; corps.append((a, x["titre"], Markup(re.sub(r"<h([23])>(.*?)</h\1>", signet, rendre(x["texte"], num, large), flags=re.S)) if x["texte"] else None))
     if num and R: titres.append((1, "refs", "References" if p["langue"] == "en" else "Références"))
     F = list({f["cle"]: f for f in figures_de(pid)}.values()); court = lambda f: Markup(re.sub(r"</?p>", "", rendre(titre_court(CITE.sub("", poser_chiffres(f["legende"]))), num, large)))
+    marque = f"§SECTION:{secrets.token_hex(8)}§" if p["these"] else None
     gabarit = render_template("export.html" if p["these"] else "export_article.html", p=p, s=s, fmt=fmt, auteur=interne()["nom"], P=corps, R=[vancouver(R[k]) for k in sorted((k for k in num if not est_objet(k)), key=num.get)], T=titres,
                               F=[(ancre(f["cle"]), f["n"], court(f)) for f in F if f["fig"]], B=[(ancre(f["cle"]), f["n"], court(f)) for f in F if not f["fig"]],
-                              S=[x for x in liste_sigles(pid) if x["sens"] and not x["ignore"]], J=q("SELECT * FROM jury WHERE projet=? ORDER BY role='membre', id", pid))
+                              S=[x for x in liste_sigles(pid) if x["sens"] and not x["ignore"]], J=q("SELECT * FROM jury WHERE projet=? ORDER BY role='membre', id", pid), section_marque=marque)
     if fmt == "html": return gabarit.encode(), nomf
-    return document.convertir(gabarit, fmt, premiere=corps[0][0] if corps else None, chiffres=s["pagination"]).getvalue(), nomf
+    return document.convertir(gabarit, fmt, premiere=corps[0][0] if corps else None, chiffres=s["pagination"], section=marque).getvalue(), nomf
 
 
 @app.route("/p/<int:pid>/export.<fmt>")
@@ -1630,7 +1649,7 @@ def comparer(p, nomf, octets):
     connue = any(E.get(k) == empreinte(B[k]["texte"]) for k in A); colle = lambda t: "\n\n".join(blocs(t))
     F = {}
     if lu:                                      # la version emportée repasse par le même chemin : ce qui en sort pareil n'a pas été touché
-        for ti, L in retour.lire(document.convertir(travail(p, [(A[k]["titre"], B[k]["texte"]) for k in A], reperes=True), "docx").getvalue())["parties"]:
+        for ti, L in retour.lire(document.convertir(travail(p, [(A[k]["titre"], B[k]["texte"]) for k in A], reperes=True), "docx", section=None).getvalue())["parties"]:
             f = F[cle_titre(ti)] = []
             for b in L: f.append([]) if re.fullmatch(r"§\d+§", b) else f[-1].append(b)
     recu = {}
@@ -1669,7 +1688,7 @@ def reprendre(pid):
         if not r: return redirect(ici)
         C = comparer(p, r["nom"], r["contenu"]); note = f"Reprise de « {r['nom']} »"
         choix = [x for i, x in enumerate(C["parties"]) if champ(f"partie{x['id']}" if x["id"] else f"neuve{i}") == str(x["n"])]      # le numéro vu à l'écran : une version arrivée entre-temps n'est pas couverte sans être vue
-        faites = []
+        faites, anciens = [], []
         try:
             with seul() as b:
                 if not b.execute("DELETE FROM retours WHERE id=?", (r["id"],)).rowcount: return redirect(ici)      # déjà repris dans un autre onglet
@@ -1681,8 +1700,13 @@ def reprendre(pid):
                 for x in C["donnees"]:
                     if champ("donnee:" + x["fichier"]) != "1": continue
                     y = deposer(x["octets"], x["lieu"]) | {"vu": maintenant()}
-                    if x["id"]: b.execute(f"UPDATE donnees SET {','.join(k + '=?' for k in y)} WHERE id=?", (*y.values(), x["id"]))
+                    if x["id"]:
+                        vieux = (un("SELECT copie FROM donnees WHERE id=?", x["id"]) or {}).get("copie")
+                        b.execute(f"UPDATE donnees SET {','.join(k + '=?' for k in y)} WHERE id=?", (*y.values(), x["id"]))
+                        if vieux and vieux != y["copie"]: anciens.append(vieux)
                     else: y |= dict(projet=pid, nom=x["nom"], nature="traitée", origine="fichier", lieu=x["lieu"], quand=maintenant()); b.execute(f"INSERT INTO donnees({','.join(y)}) VALUES({','.join('?' * len(y))})", (*y.values(),))
+            for ancien in anciens:
+                if not un("SELECT 1 FROM donnees WHERE copie=?", ancien): (dossier_donnees() / ancien).unlink(missing_ok=True)
             return redirect(f"{ici}?fait={','.join(map(str, faites)) or 0}")
         except sqlite3.IntegrityError: souci = "Une partie vient d'être enregistrée ailleurs. Dépose le fichier une seconde fois."
         except donnees.Refus as e: souci = str(e)
@@ -1756,7 +1780,7 @@ def comptes(): return {} if app.config["VISITES"] else {c["cle"]: c["nom"] for c
 def inviter(con, cid):
     """Lien d'activation, à usage unique, sept jours. Il remplace le mot de passe et le TOTP ; rien ne change tant qu'il ne sert pas."""
     j = secrets.token_urlsafe(24); con.execute("UPDATE comptes SET lien=?, lien_fin=?, attente=? WHERE id=?", (hashlib.sha256(j.encode()).hexdigest(), (datetime.now() + timedelta(7)).isoformat(timespec="seconds"), porte.secret_neuf(), cid))
-    return (f"https://{app.config['HOTE']}" if app.config["HOTE"] else "") + "/invitation/" + j
+    return (f"https://{app.config['HOTE'].split()[0]}" if app.config["HOTE"] else "") + "/invitation/" + j
 
 
 def nouveau_compte(con, nom_, lecture=False, admin=False):
@@ -1800,7 +1824,7 @@ def invitation(j):
         elif not 12 <= len(mdp) <= 200: souci = "Le mot de passe doit avoir 12 caractères au moins."
         elif mdp != request.form.get("encore"): souci = "Les deux mots de passe sont différents."
         elif m and un("SELECT 1 FROM comptes WHERE mail=? AND id<>?", m, c["id"]): souci = "Cette adresse sert déjà à un autre compte."
-        elif coder and pas is None: souci = "Ce code n'est pas le bon. Vérifie l'heure du téléphone, puis essaie le suivant."; app.config["PORTE"].echecs.setdefault(("deux", f"{c['cle']}|{app.config['PORTE'].ip()}"), []).append(time.time())
+        elif coder and pas is None: souci = "Ce code n'est pas le bon. Vérifie l'heure du téléphone, puis essaie le suivant."; app.config["PORTE"].noter_echec(c["cle"])
         else:
             codes = [] if not coder else ["-".join(secrets.token_hex(2).upper() for _ in range(3)) for _ in range(8)]
             if not ecrire_si("UPDATE comptes SET mail=?, mdp=?, totp=?, secours=?, attente=NULL, lien=NULL, active=? WHERE id=? AND lien=?", m or None, porte.hacher(mdp), c["attente"] if coder else None, json.dumps([hashlib.sha256(x.replace("-", "").encode()).hexdigest() for x in codes]), maintenant(), c["id"], c["lien"]): abort(409)
@@ -1886,7 +1910,7 @@ def vers(ancre=""): return redirect("/parametres" + (f"?de={venu()}" if venu() e
 def parametres():
     if request.method == "POST":
         neuf = {k: champ(k) for k, C in AFFICHAGE.items() if champ(k) in C} or abort(400); r = vers()
-        r.set_cookie("affichage", ".".join((affichage() | neuf).values()), max_age=400 * 86400, samesite="Lax", httponly=True, secure=request.host == app.config["HOTE"]); return r
+        r.set_cookie("affichage", ".".join((affichage() | neuf).values()), max_age=400 * 86400, samesite="Lax", httponly=True, secure=app.config["PORTE"].sur()); return r
     return page_parametres()
 
 
@@ -1906,7 +1930,7 @@ def destinations():
         if champ("acte") == "retirer": ecrire("DELETE FROM destinations WHERE id=?", request.form.get("id", 0, int)); return vers("dossiers")
         c = champ("cible"); genre = "adresse" if re.match(r"https?://", c) else "dossier"; sens = "lecture" if champ("sens") == "lecture" else "envoi"
         if not champ("nom") or not c: souci = "Il manque le nom ou la cible."
-        elif genre == "adresse" and (urllib.parse.urlparse(c).username or not urllib.parse.urlparse(c).hostname): souci = "Adresse à écrire sans identifiant : http://10.1.2.3/theses"
+        elif genre == "adresse" and ((u := urllib.parse.urlparse(c)).username or u.password or "@" in u.netloc or not u.hostname): souci = "Adresse à écrire sans identifiant : http://10.1.2.3/theses"
         elif genre == "dossier" and not dossier_permis(c, "RACINES_DONNEES" if sens == "lecture" else "RACINES"): souci = "Ce dossier n'est pas dans ceux que le serveur autorise."
         elif genre == "dossier" and not (Path(c).is_dir() and os.access(c, os.R_OK if sens == "lecture" else os.W_OK)): souci = "Ce dossier n'existe pas sur le serveur, ou il m'est fermé."
         else: ecrire("INSERT INTO destinations(nom,genre,cible,sens) VALUES(?,?,?,?)", champ("nom")[:80], genre, c, sens)
@@ -1925,7 +1949,7 @@ def envoyer(pid):
             if d["genre"] == "dossier":
                 if not dossier_permis(d["cible"]): raise PermissionError
                 with open(Path(d["cible"]) / nomf, "xb") as f: f.write(octets)
-            else: urllib.request.urlopen(urllib.request.Request(d["cible"].rstrip("/") + "/" + nomf, octets, {"Content-Type": "application/octet-stream", "User-Agent": "imprimatur/0.1"}, method="PUT"), timeout=60).close()
+            else: urllib.request.build_opener(donnees.SansDetour).open(urllib.request.Request(d["cible"].rstrip("/") + "/" + nomf, octets, {"Content-Type": "application/octet-stream", "User-Agent": "imprimatur/0.1"}, method="PUT"), timeout=60).close()
             etat = "déposé"
         except Exception as e: etat = f"échec ({getattr(e, 'code', '') or type(e).__name__})"
         ecrire("INSERT INTO envois(projet,vers,fichier,par,quand,etat) VALUES(?,?,?,?,?,?)", pid, d["nom"], nomf, g.m["nom"], maintenant(), etat); return redirect(f"/p/{pid}/envoyer")
@@ -1993,8 +2017,8 @@ def regler_permis(pid):
 @app.route("/p/<int:pid>/permis.docx")
 def dossier(pid):
     """Couverture, résumé et jury. Le formulaire officiel du permis reste celui de la faculté : l'outil ne l'imite pas."""
-    p = projet(pid); texte, mc = resume_de(parties(pid))
-    return send_file(document.convertir(render_template("dossier.html", p=p, s=style(p), auteur=interne()["nom"], resume=rendre(texte, {}, 600), mc=mc, J=q("SELECT * FROM jury WHERE projet=? ORDER BY role='membre', id", pid)), "docx"), download_name="dossier-permis-d-imprimer.docx", as_attachment=True)
+    p = projet(pid); p["these"] or abort(404); texte, mc = resume_de(parties(pid))
+    return send_file(document.convertir(render_template("dossier.html", p=p, s=style(p), auteur=interne()["nom"], resume=rendre(texte, {}, 600), mc=mc, J=q("SELECT * FROM jury WHERE projet=? ORDER BY role='membre', id", pid)), "docx", section=None), download_name="dossier-permis-d-imprimer.docx", as_attachment=True)
 
 
 # --- IA : lecture du guide de la faculté, journal
@@ -2007,7 +2031,7 @@ def _lire_guide(db, gid, texte):
             con.execute("UPDATE guides SET etat='lu', ecartees=? WHERE id=?", (n, gid))
     except Exception as e:
         with con: con.execute("UPDATE guides SET etat=? WHERE id=?", (f"échec de la lecture ({type(e).__name__})", gid))
-    con.close()
+    finally: con.close()
 
 
 @app.route("/p/<int:pid>/ia")

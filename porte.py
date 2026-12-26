@@ -77,7 +77,7 @@ class Porte:
         return r
 
     def sur(self): return request.host in self.hotes
-    def ip(self): return request.headers.get("CF-Connecting-IP") or request.remote_addr or "?"
+    def ip(self): return (request.headers.get("CF-Connecting-IP") if request.remote_addr in ("127.0.0.1", "::1", None, "") else None) or request.remote_addr or "?"
     def jeton(self, c): return hashlib.sha256(f"{c['mdp']}|{c.get('totp') or ''}".encode()).hexdigest()[:24]
 
     def qui(self):
@@ -113,6 +113,10 @@ class Porte:
             if p is not None and p > self.pas.get(c["cle"], 0): self.pas[c["cle"]] = p; return True      # un code ne sert qu'une fois
         return bool(code and p is None and self.secours and self.secours(c["cle"], code))
 
+    def noter_echec(self, identifiant):
+        with self.verrou:
+            for k in self.cles(identifiant): self.echecs.setdefault(k, []).append(time.time())
+
     def connexion(self):
         suite = request.values.get("suite", "/"); suite = suite if suite[:1] == "/" and suite[:2] not in ("//", "/\\") and "\n" not in suite and "\r" not in suite else "/"
         identifiant, souci, etat = request.form.get("identifiant", "").strip()[:120], "", 200
@@ -124,8 +128,7 @@ class Porte:
                 if c and bon and self.second(c, request.form.get("code", "").strip()[:16]):
                     with self.verrou: self.echecs.pop(self.cles(identifiant)[0], None)
                     return self.connaitre(redirect(suite, 303), c)
-                with self.verrou:
-                    for k in self.cles(identifiant): self.echecs.setdefault(k, []).append(time.time())
+                self.noter_echec(identifiant)
                 souci, etat = "Identifiant, mot de passe ou code refusé." if self.code else "Identifiant ou mot de passe refusé.", 401
         e = html.escape
         return make_response(PAGE.format(nom=e(self.nom), souci=f'<p class="ko">{e(souci)}</p>' if souci else "", aide=self.aide, code=CODE.format(codes=" ; un code de secours marche aussi" if self.secours else "") if self.code else "", suite=e(suite), identifiant=e(identifiant), libelle=e(self.libelle)), etat)

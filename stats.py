@@ -177,7 +177,7 @@ def agresti_min(b, c, n):
 
 
 def rang_exact(n, m=None):
-    """Rang de la borne à 95 % dans les différences triées : loi exacte de U (n, m), ou des rangs signés (n seul)."""
+    """Rang de la borne à 95 % dans les différences triées : loi exacte de U (n, m), ou des rangs signés (n seul), ou None si aucun intervalle exact à 95 % n'existe."""
     f = [1]                                                       # nombre de façons d'obtenir chaque valeur de la statistique
     if m is None:
         for i in range(1, n + 1): f = [(f[k] if k < len(f) else 0) + (f[k - i] if 0 <= k - i < len(f) else 0) for k in range(len(f) + i)]
@@ -189,7 +189,7 @@ def rang_exact(n, m=None):
     total, cumul = sum(f), 0
     for k, x in enumerate(f):
         cumul += x
-        if 40 * cumul >= total: return max(k, 1)
+        if 40 * cumul >= total: return k or None
 
 
 def liens_(x): _, c = np.unique(x, return_counts=True); return float((c ** 3 - c).sum())
@@ -204,8 +204,10 @@ def decalage(x, y=None):
         y = np.asarray(y, float); n, m = len(x), len(y); N = n + m
         if n * m > 25_000_000: raise Refus("Trop de cas pour l’intervalle de ce test : prends le test de Welch.")
         d = np.sort((x[:, None] - y).ravel()); exact = max(n, m) < 50 and not liens_(np.r_[x, y]); s = math.sqrt(n * m / 12 * (N + 1 - (liens_(x) + liens_(y)) / N / (N - 1))); r = rang_exact(n, m) if exact else None
+    if exact and r is None: return float(np.median(d)), math.nan, math.nan, exact
     if r is None: r = len(d) - math.ceil(len(d) / 2 + .5 + Z * s) + 1
-    r = min(max(r, 1), len(d)); return float(np.median(d)), float(d[r - 1]), float(d[-r]), exact
+    if r < 1: return float(np.median(d)), math.nan, math.nan, exact
+    r = min(r, len(d)); return float(np.median(d)), float(d[r - 1]), float(d[-r]), exact
 
 
 def kappa(t, pondere=False):
@@ -220,10 +222,15 @@ def icc(a, b):
     """ICC(A,1) : deux lecteurs tirés au hasard, accord absolu, une seule lecture ; intervalle de McGraw et Wong (1996)."""
     from scipy.stats import f
     X = np.c_[a, b].astype(float); n, k = X.shape; m = X.mean(); L, C = X.mean(1), X.mean(0); R, J = k * ((L - m) ** 2).sum() / (n - 1), n * ((C - m) ** 2).sum() / (k - 1); E = ((X - L[:, None] - C + m) ** 2).sum() / (n - 1) / (k - 1)
-    if not R + E: return math.nan, math.nan, math.nan
-    r = (R - E) / (R + (k - 1) * E + k / n * (J - E))
+    den_r = R + (k - 1) * E + k / n * (J - E)
+    if not R + E or not den_r: return math.nan, math.nan, math.nan
+    r = (R - E) / den_r
     if r > 1 - 1e-12: return 1., math.nan, math.nan
-    u = k * r / n / (1 - r); w = 1 + k * r * (n - 1) / n / (1 - r); v = (u * J + w * E) ** 2 / ((u * J) ** 2 / (k - 1) + (w * E) ** 2 / (n - 1) / (k - 1)); bas, haut = f.ppf(.975, n - 1, v), f.ppf(.975, v, n - 1); z = k * J + (k * n - k - n) * E
+    u = k * r / n / (1 - r); w = 1 + k * r * (n - 1) / n / (1 - r); den_v = (u * J) ** 2 / (k - 1) + (w * E) ** 2 / (n - 1) / (k - 1)
+    if den_v <= 0 or not math.isfinite(den_v): return float(r), math.nan, math.nan
+    v = (u * J + w * E) ** 2 / den_v
+    if v <= 0 or not math.isfinite(v): return float(r), math.nan, math.nan
+    bas, haut = f.ppf(.975, n - 1, v), f.ppf(.975, v, n - 1); z = k * J + (k * n - k - n) * E
     return float(r), float(n * (R - bas * E) / (bas * z + n * R)), float(n * (haut * R - E) / (z + n * haut * R))
 
 
@@ -252,6 +259,7 @@ class Plume:
     def pc(self, x, n): return self.n(100 * x, 0 if n < 200 else 1) + ("\u00a0%" if self.fr else "%")
     def ic(self, a, b, d=2, court=False, pc=0): f = (lambda x: self.pc(x, pc)) if pc else lambda x: self.n(x, d, court); return ("IC\u00a095\u00a0% " if self.fr else "95% CI ") + f(a) + self(" à ", " to ") + f(b)
     def p(self, p):
+        if p is None or math.isnan(p): return "–"
         if p < .001: return "p\u00a0<\u00a0" + self.n(.001, 3)
         if p > .99: return "p\u00a0>\u00a0" + self.n(.99, 2)
         return "p\u00a0=\u00a0" + self.n(p, 2 if p >= .1 else 4 if p < .05 and round(p, 3) == .05 else 3)
@@ -260,7 +268,10 @@ class Plume:
 
 
 def decimales(*X):
-    return min(3, max((len(repr(float(x)).split(".")[1]) if float(x) % 1 else 0) for V in X for x in V)) + 1
+    def d(x):
+        s = f"{float(x):.10f}".rstrip("0")
+        return len(s.split(".")[1]) if "." in s else 0
+    return min(3, max((d(x) for V in X for x in V), default=0)) + 1
 
 
 def precision(s, *X): return max(0, min(decimales(*X), 2 - math.floor(math.log10(s)))) if s > 0 else decimales(*X)      # trois chiffres significatifs de l'écart-type suffisent
@@ -358,10 +369,12 @@ def _deux_series(X, Y, nom, na, nb, test, e, R, apparie=False):
         u = [tuple(e.n(float(v), d, True) for v in np.percentile(x, [50, 25, 75])) for x in (X, Y)]; dit = [f"{a} [{b}{e(' ; ', '; ')}{h}]" for a, b, h in u]; lib = e("médiane [quartiles]", "median [quartiles]"); quoi = e("décalage", "shift")
         R["methode"] = (e("Les deux mesures d'un même patient ont été comparées par le test des rangs signés de Wilcoxon", "The two measurements of each patient were compared with the Wilcoxon signed-rank test") if apparie else e("Les deux groupes ont été comparés par le test de Mann-Whitney", "Groups were compared with the Mann-Whitney test")) + e(". L'effet est le décalage de Hodges-Lehmann, avec son intervalle de confiance à 95 %.", ". The effect is the Hodges-Lehmann shift, with its 95% confidence interval.")
         R["notes"].append("Le décalage est l’écart typique entre un cas d’un côté et un cas de l’autre. Il peut différer de l’écart entre les deux médianes.")
-    R["methode"] += BILATERAL(e); R["brut"] |= dict(p=p, effet=ef, bas=bas, haut=haut); c |= dict(effet=e.n(ef, d, court), ic=e.ic(bas, haut, d, court), p=e.p(p), a=dit[0], b=dit[1], na=str(m), nb=str(n)); L = e(f"{lib} de « {nom} »", f"{lib} {nom}") if not apparie else lib
+    sans_ic = math.isnan(bas) or math.isnan(haut)
+    R["methode"] += BILATERAL(e); R["brut"] |= dict(p=p, effet=ef, bas=bas, haut=haut); c |= dict(effet=e.n(ef, d, court), ic=e.ic(bas, haut, d, court) if not sans_ic else e("intervalle non calculable", "interval not computable"), p=e.p(p), a=dit[0], b=dit[1], na=str(m), nb=str(n)); L = e(f"{lib} de « {nom} »", f"{lib} {nom}") if not apparie else lib
     if apparie: R["resultat"] = e(f"Chez les ⟦n⟧ cas mesurés deux fois, la {lib} était de ⟦a⟧ pour « {na} » et de ⟦b⟧ pour « {nb} », soit {'une' if test == 't' else 'un'} {quoi} de ⟦effet⟧ (⟦ic⟧ ; ⟦p⟧).", f"In the ⟦n⟧ cases measured twice, the {lib} was ⟦a⟧ for {na} and ⟦b⟧ for {nb}, a {quoi} of ⟦effet⟧ (⟦ic⟧; ⟦p⟧).")
     else: R["resultat"] = e(f"La {L} était de ⟦a⟧ dans le groupe « {na} » (n = ⟦na⟧) et de ⟦b⟧ dans le groupe « {nb} » (n = ⟦nb⟧), soit {'une' if test == 'welch' else 'un'} {quoi} de ⟦effet⟧ (⟦ic⟧ ; ⟦p⟧).", f"The {L} was ⟦a⟧ in the {na} group (n = ⟦na⟧) and ⟦b⟧ in the {nb} group (n = ⟦nb⟧), a {quoi} of ⟦effet⟧ (⟦ic⟧; ⟦p⟧).")
-    R["tableau"] = md_table([["", f"{na} (n = {m})", f"{nb} (n = {n})", (quoi[0].upper() + quoi[1:]) + e(" (IC 95 %)", " (95% CI)"), "p"], [f"{nom}, {lib}" if not apparie else lib, *dit, f"{c['effet']} ({c['ic'].split(chr(160) + '% ' if e.fr else 'CI ')[-1]})", c["p"][2:].replace("=\u00a0", "")]])
+    ic_col = "–" if sans_ic else c["ic"].split(chr(160) + "% " if e.fr else "CI ")[-1]
+    R["tableau"] = md_table([["", f"{na} (n = {m})", f"{nb} (n = {n})", (quoi[0].upper() + quoi[1:]) + e(" (IC 95 %)", " (95% CI)"), "p"], [f"{nom}, {lib}" if not apparie else lib, *dit, f"{c['effet']} ({ic_col})", c["p"][2:].replace("=\u00a0", "") if c["p"].startswith("p\u00a0") else c["p"]]])
     R["legende"] = e(f"« {nom} » dans les deux groupes.", f"{nom} in the two groups.") if not apparie else e(f"« {na} » et « {nb} » chez les mêmes cas.", f"{na} and {nb} in the same cases.")
     R["legende_figure"] = R["legende"] + (e(" Un point par cas ; trait : moyenne.", " One dot per case; bar: mean.") if test in ("welch", "t") else e(" Un point par cas ; trait : médiane.", " One dot per case; bar: median."))
     return _points(X, Y, na, nb, "" if apparie else nom, test in ("welch", "t"), apparie, e)
@@ -428,7 +441,7 @@ def _diagnostic(K, G, D, O, test, e, R):
         return _matrice(np.array(R["brut"]["table"]), [net(O["positif"]), net(autre(categories(t), O["positif"]))], [net(O["malade"]), net(autre(categories(r), O["malade"]))], t.nom, r.nom, e)
     haut_ = O["sens"] == "plutôt haut"; X = np.asarray(t.v, float) * (1 if haut_ else -1); a, s = aire(X[V], X[~V]); bas, haut = max(0., a - Z * s), min(1., a + Z * s)
     if G: bas, haut = par_grappes(lambda i: (aire(X[i][V[i]], X[i][~V[i]])[0] if 1 < V[i].sum() < len(i) - 1 else math.nan,), G)[:, 0].tolist()
-    U = np.unique(X)[::-1]; se, fa = np.array([(X[V] >= u).mean() for u in U]), np.array([(X[~V] >= u).mean() for u in U]); j = int(np.argmax(se - fa)); R["brut"] |= dict(effet=a, bas=bas, haut=haut, youden=float(abs(U[j]) if haut_ is False and U[j] < 0 else U[j] * (1 if haut_ else -1)), youden_sens=float(se[j]), youden_spec=float(1 - fa[j]))
+    U = np.unique(X)[::-1]; xv, xs = np.sort(X[V]), np.sort(X[~V]); se, fa = (len(xv) - np.searchsorted(xv, U, "left")) / len(xv), (len(xs) - np.searchsorted(xs, U, "left")) / len(xs); j = int(np.argmax(se - fa)); R["brut"] |= dict(effet=a, bas=bas, haut=haut, youden=float(abs(U[j]) if haut_ is False and U[j] < 0 else U[j] * (1 if haut_ else -1)), youden_sens=float(se[j]), youden_spec=float(1 - fa[j]))
     c |= dict(effet=e.n(a), ic=e.ic(bas, haut), malades=str(int(V.sum())), autres=str(int((~V).sum()))); R["resultat"] = e(f"L'aire sous la courbe ROC de « {t.nom} » était de ⟦effet⟧ (⟦ic⟧), chez ⟦malades⟧ cas atteints et ⟦autres⟧ non atteints.", f"The area under the ROC curve of {t.nom} was ⟦effet⟧ (⟦ic⟧), in ⟦malades⟧ affected and ⟦autres⟧ unaffected cases.")
     T = [["", e("Valeur", "Value"), e("IC 95 %", "95% CI")], [e("Aire sous la courbe", "Area under the curve"), c["effet"], c["ic"].split("\u00a0% " if e.fr else "CI ", 1)[-1]]]; R["methode"] = e("La capacité à discriminer a été mesurée par l'aire sous la courbe ROC" + ("" if G else ", avec son intervalle de confiance à 95 % (méthode de DeLong)") + ".", "Discrimination was measured with the area under the ROC curve" + ("" if G else ", with its 95% confidence interval (DeLong's method)") + "."); point = None
     if haut < .5: R["notes"].append("L’aire est sous 0,50 : le test va à l’envers du sens choisi. Vérifie lequel des deux est attendu, avant de le changer.")

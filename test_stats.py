@@ -1,5 +1,5 @@
 """python test_stats.py : les calculs de stats.py contre ceux de R (test_stats.R, test_stats.json), puis les refus et les phrases."""
-import json, re, statistics, sys
+import json, math, re, statistics, sys
 from pathlib import Path
 
 import numpy as np
@@ -77,6 +77,12 @@ for d in TOUT:
         r, fig = calc(*CAS, langue=la, **d); t = " ".join(r[k] for k in ("resultat", "methode", "legende", "legende_figure")); assert not (perdus := {k for k in re.findall(r"⟦(\w+)⟧", t)} - r["chiffres"].keys()), (d, perdus)
         assert len({l.replace("\\|", "").count("|") for l in r["tableau"].split("\n")}) == 1 and "nan" not in r["tableau"] + t and "None" not in t and (fig is None) == (d["question"] == "decrire"), (d, la, r["tableau"])
         assert la == "fr" or not re.search(r"[éèàç]|\bdes\b|\ble\b| ; ", re.sub(r"témoin|Cramér|⟦\w+⟧", "", t + r["tableau"])), (d, t, r["tableau"]); json.dumps(r)
+# ---------- cas limites : notation scientifique, trop peu de différences non nulles, lectures opposées
+assert T.decimales([1e-5, 2e-5]) == 4 and T.decimales([1e20, 2e20]) == 1 and f.p(math.nan) == "–"
+r = calc(*jeu(m=[1e-5 * i for i in range(1, 21)], g=["a"] * 10 + ["b"] * 10), question="comparer", mesure=0, groupe=1)[0]; assert "nan" not in r["tableau"]
+r = calc(*jeu(a=list(range(1, 11)), b=list(range(1, 10)) + [11]), question="apparier", a=0, b=1, test="wilcoxon")[0]; assert math.isnan(r["brut"]["bas"]) and "non calculable" in r["chiffres"]["ic"] and "(–)" in r["tableau"] and "nan" not in r["tableau"]
+r_icc, bas_icc, haut_icc = T.icc([1.0, 2.0, 3.0, 4.0, 5.0], [5.0, 4.0, 3.0, 2.0, 1.0]); assert math.isfinite(r_icc) and math.isnan(bas_icc) and math.isnan(haut_icc)
+
 if len(sys.argv) > 1:                                          # python test_stats.py dossier : pose les figures et les textes, pour les regarder
     for i, d in enumerate(TOUT):
         r, fig = calc(*CAS, **d); print(f"\n--- {i} {d}\n{re.sub('⟦(.*?)⟧', lambda m: r['chiffres'][m[1]], r['resultat'])}\n{r['methode']}\n{r['tableau']}\n{r['notes']}"); fig and Path(sys.argv[1], f"fig{i:02d}.png").write_bytes(fig)
