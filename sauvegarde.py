@@ -16,6 +16,12 @@ GARDER, MOIS = 14, 12                           # les 14 dernières copies, puis
 def ecrire(chemin, texte): t = chemin.with_name(chemin.name + ".neuf"); t.write_text(texte, encoding="utf-8"); os.replace(t, chemin)
 
 
+def sain(f):
+    """Un fichier déposé porte le début de son empreinte : on la refait. Les dessins livrés avec la thèse fictive n'en ont pas."""
+    if not f.is_file() or not re.fullmatch("[0-9a-f]{24}", f.stem): return f.is_file() and f.stat().st_size > 0
+    with open(f, "rb") as x: return hashlib.file_digest(x, "sha256").hexdigest().startswith(f.stem)
+
+
 def copier(a, b):
     """Entier ou pas du tout, et sur le disque avant de porter son nom."""
     t = b.with_name("." + b.name + ".neuf")
@@ -51,13 +57,15 @@ def faire(db, dossier):
             a, b = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=60), sqlite3.connect(t)
             try: a.backup(b)                    # la base d'abord : tout ce qu'elle nomme est déjà sur le disque
             finally: a.close(); b.close()
-            besoin, n = attendus(t); neufs = 0
+            besoin, n = attendus(t); neufs = 0; abimes = set()
             for x in ("figures", "donnees"):
                 for f in (db.with_name(x).iterdir() if db.with_name(x).is_dir() else ()):
                     try:
-                        if f.is_file() and f.name[0] != "." and not ((g := D / x / f.name).exists() and g.stat().st_size == f.stat().st_size): copier(f, g); neufs += 1
+                        if not f.is_file() or f.name[0] == "." or ((g := D / x / f.name).exists() and g.stat().st_size == f.stat().st_size): continue
+                        if not sain(f): abimes.add(f"{x}/{f.name}"); continue      # le fichier du service est abîmé : il ne remplace pas la bonne copie, et il est signalé
+                        copier(f, g); neufs += 1
                     except FileNotFoundError: pass      # retiré du manuscrit entre-temps
-            manque = sorted(f"{x}/{f}" for x, f in besoin if not (D / x / f).is_file())
+            manque = sorted({f"{x}/{f}" for x, f in besoin if not (D / x / f).is_file()} | abimes)
             with open(t, "rb") as f: os.fsync(f.fileno())
             os.replace(t, D / "base" / f"{nom}.db"); L = copies(D); mois = {p.stem[:7]: p for p in reversed(L)}
             for p in set(L[:-GARDER]) - set([mois[m] for m in sorted(mois)][-MOIS:]): p.unlink()
@@ -72,12 +80,9 @@ def faire(db, dossier):
 
 def verifier(dossier, copie=None):
     """(copie, nombre de manuscrits, fichiers manquants ou abîmés) ; s'arrête si la base ne s'ouvre pas. Un fichier déposé porte le début de son empreinte : on la refait."""
-    def bon(f):
-        if not f.is_file() or not re.fullmatch("[0-9a-f]{24}", f.stem): return f.is_file() and f.stat().st_size > 0      # dessins livrés avec la thèse fictive
-        with open(f, "rb") as x: return hashlib.file_digest(x, "sha256").hexdigest().startswith(f.stem)
     L = copies(dossier); p = next((x for x in L if x.stem == copie), None) if copie else L[-1] if L else None
     if not p: raise FileNotFoundError("aucune copie" + (f" du {copie}" if copie else "") + f" dans {dossier}")
-    besoin, n = attendus(p); return p, n, sorted(f"{x}/{f}" for x, f in besoin if not bon(Path(dossier) / x / f))
+    besoin, n = attendus(p); return p, n, sorted(f"{x}/{f}" for x, f in besoin if not sain(Path(dossier) / x / f))
 
 
 def revenir(dossier, db, copie=None):
@@ -86,7 +91,7 @@ def revenir(dossier, db, copie=None):
     for x in ("figures", "donnees"):
         db.with_name(x).mkdir(exist_ok=True)
         for f in (Path(dossier) / x).iterdir():
-            if f.name[0] != "." and not (db.with_name(x) / f.name).exists(): copier(f, db.with_name(x) / f.name)
+            if f.name[0] != "." and sain(f) and not sain(db.with_name(x) / f.name): copier(f, db.with_name(x) / f.name)      # absent ou abîmé ici : remis depuis la copie, si elle est bonne
     if db.exists():
         vieux = db.with_name(f"{db.stem}_avant_retour_{int(time.time())}.db"); os.replace(db, vieux)
         for s in ("-journal", "-wal", "-shm"):

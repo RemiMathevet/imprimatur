@@ -44,7 +44,8 @@ def lire(texte, images=None, refs=None, cle_libre=None):
     if refs is None:
         for i, (ti, corps) in enumerate(P):
             if re.fullmatch(r"(references|références|bibliographie|bibliography)", ti, re.I) and (L := re.findall(r"^\d+\. +(.+(?:\n(?!\d+\. |\n).+)*)", corps, re.M)):
-                prises = set()
+                prises = set(); hors = " ".join(re.sub(r"^\d+\. +.+(?:\n(?!\d+\. |\n).+)*", "", corps, flags=re.M).split())
+                if hors: alertes.append(f"Dans « {ti} », ce qui n'est pas dans la liste numérotée n'est pas repris : « {hors[:200]} ».")
                 for l in L: c = reference(l.replace("\n", " ")); k = cle_libre(c, prises); prises.add(k); R.append((k, c))
                 P.pop(i); break
     cles = [k for k, _ in R]
@@ -91,15 +92,19 @@ def lire(texte, images=None, refs=None, cle_libre=None):
     return dict(titre=html.unescape(meta.get("title", "")), auteurs=meta.get("author", ""), affiliation=meta.get("affiliations", ""), langue="en" if anglais else "fr", parties=P, refs=R, images={k: images[k] for k in images}, alertes=alertes)
 
 
-def lire_zip(octets, cle_libre, taille_max=300 << 20, neuf=False):
+def lire_zip(octets, cle_libre, taille_max=300 << 20, neuf=False, saine=None):
+    """saine(csl) : dit si une référence a la forme attendue ; les autres sont laissées de côté, et le bilan le dit."""
     z = zipfile.ZipFile(io.BytesIO(octets))
     if sum(i.file_size for i in z.infolist()) > taille_max: raise ValueError("archive trop grosse")
     M = [n for n in z.namelist() if n.lower().endswith(".md") and not n.startswith("__")]; texte = z.read(next((n for n in M if n.endswith("manuscrit.md")), M[0])).decode("utf-8")
     I = {re.sub(r"\W+", "-", re.sub(r"\.\w+$", "", n.split("/")[-1])).strip("-"): z.read(n) for n in z.namelist() if re.search(r"\.(png|jpe?g)$", n, re.I) and "donnees" not in n.split("/")[:-1]}; R = next((n for n in z.namelist() if n.split("/")[-1] == "references.json"), None)      # un dossier recompressé porte un étage de plus
-    refs = [(str(c.pop("id")), c) for c in json.loads(z.read(R))] if R else None
+    J = json.loads(z.read(R)) if R else None; J = J if isinstance(J, list) or J is None else []
+    refs = [(str(c.pop("id")), c) for c in J if isinstance(c, dict) and "id" in c and (not saine or saine(c))] if R else None; ecartees = len(J) - len(refs) if R else 0
     if neuf and (j := next((n for n in z.namelist() if n.split("/")[-1] == "imprimatur.json"), None)):      # dans un manuscrit neuf, les calculs ne suivent pas : leurs chiffres deviennent du texte
         V = json.loads(z.read(j)).get("chiffres", {}); texte = re.sub(r"\[@(stat:\d+\.\w+)\]", lambda m: str(V.get(m[1], m[0])), texte).replace("tbl:stat-", "tbl:calcul-")
-    return lire(texte, I, refs, cle_libre)
+    doc = lire(texte, I, refs, cle_libre)
+    if ecartees: doc["alertes"].append(f"{ecartees} référence{'s' if ecartees > 1 else ''} mal formée{'s' if ecartees > 1 else ''} dans references.json : laissée{'s' if ecartees > 1 else ''} de côté")
+    return doc
 
 
 # --- un Word commencé ailleurs
@@ -111,7 +116,7 @@ DEBUT = "Pages de début"
 def image_vue(o, cadre):
     """L'image telle que Word la montre : rognée et tournée sans perte, en PNG ; un PNG ou un JPEG montré entier reste le même fichier."""
     *r, tour = cadre or (0, 0, 0, 0, 0)
-    with Image.open(io.BytesIO(o)) as im:
+    with Image.open(io.BytesIO(o), formats=("PNG", "JPEG", "GIF", "TIFF", "BMP")) as im:      # ce que Word range dans un .docx et que Pillow lit seul
         if im.format in ("PNG", "JPEG") and not any(r) and not tour: return o
         l, h = im.size
         if l * h > 100_000_000: raise ValueError("image trop grande")
@@ -143,7 +148,7 @@ def lire_word(octets, cle_libre):
 
     m = retour.Mot(octets, citer=citer); corps = m.xml("word/document.xml").find(retour.W + "body"); corps = corps if corps is not None else []; B = [b for b in m.blocs(corps) if b[1]]
     nu = lambda t: re.sub(r"^(?:\d+|[IVX]+)[.)]\s+", "", html.unescape(re.sub(r"[*`\\]", "", t)).strip()).strip(" \u00a0:")
-    titre = nu(next((t for g, t in B if g == "titre"), "")); B = [b for b in B if b[0] != "titre"]
+    T = [i for i, b in enumerate(B) if b[0] == "titre"]; titre = nu(B[T[0]][1]) if T else ""; B = [("", b[1]) if i in T[1:] else b for i, b in enumerate(B) if i not in T[:1]]      # un second paragraphe en style « Titre » reste dans le texte
     N = [g for g, _ in B if isinstance(g, int)]
     if 1 not in N and (S := [i for i, (g, t) in enumerate(B) if g != "image" and len(t) < 60 and SECTION.fullmatch(nu(t))]):
         for i in S: B[i] = (1, B[i][1])
@@ -180,7 +185,9 @@ def lire_word(octets, cle_libre):
             if x and x[2]: num.setdefault(("f", x[2]), f"fig:{k}")
             sans += not x and P[-1][0] != DEBUT; out.append(f"![{leg}](fig:{k})")
         elif est(i, "t"):
-            if not re.search(r"\w", re.sub(r"---", "", t)): continue                  # cadre de mise en page, vide
+            if not re.search(r"\w", re.sub(r"---", "", t)):                           # cadre de mise en page, vide
+                if x: alertes.append(f"Légende d'un tableau vide, non reprise : « {leg[:150]} ».")
+                continue
             if x: k = f"tbl:t{len([1 for a in num if a[0] == 't']) + 1}"; num.setdefault(("t", x[2] or k), k); out.append(f"Table: {leg} {{#{k}}}")
             out.append(t)
         else: out.append("#" * g + " " + t if isinstance(g, int) else t)
@@ -200,4 +207,4 @@ def lire_word(octets, cle_libre):
     if sans: alertes.append(f"Sans légende dans ce Word : {sans} image{'s' if sans > 1 else ''}. Chacune prend un numéro de figure : écris sa légende, ou réunis plusieurs images en une planche dans Figures.")
     if P and P[0][0] == DEBUT: alertes.append(f"« {DEBUT} » rassemble ce qui précède le premier titre. Garde ce qui compte (remerciements), efface le reste : couverture, sommaire et jury se font ici tout seuls.")
     alertes += [f"Légende sans image ni tableau à côté, laissée dans le texte : « {re.sub(r'[*]', '', t)[:150]} »." for t in seules] + [f"Texte d'une note de bas de page, à replacer : « {t[:300]} »." for t in m.restes]
-    d.update(titre=titre, auteurs="", affiliation="", alertes=[a for a in d["alertes"] if not a.startswith("image absente")] + alertes + retour.pertes(m, corps)); return d
+    d.update(titre=titre, auteurs="", affiliation="", alertes=[a for a in d["alertes"] if not a.startswith("image absente")] + alertes + retour.marges(m) + retour.pertes(m, corps)); return d

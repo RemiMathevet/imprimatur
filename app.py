@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, send_file, session
+from flask import Flask, Response, abort, flash, g, has_request_context, jsonify, redirect, render_template, request, send_file, session
 from itsdangerous import BadData, URLSafeTimedSerializer
 from markdown_it import MarkdownIt
 from markupsafe import Markup, escape
@@ -195,8 +195,10 @@ def chercher(identifiant):
         if m := re.fullmatch(r"lien:(\d{1,9})", identifiant):      # invité d'un lien de lecture : une session, pas de mot de passe
             l = con.execute("SELECT * FROM liens WHERE id=? AND fin>?", (int(m[1]), maintenant())).fetchone(); return l and {"cle": identifiant, "mdp": "$argon2 lien " + l["sha"], "admin": False, "lecture": True, "nom": l["nom"], "lien": dict(l)}
         c = con.execute("SELECT * FROM comptes WHERE (cle=? OR mail=?) AND actif=1 AND mdp IS NOT NULL", (identifiant, identifiant.lower())).fetchone()
+        dici = c or con.execute("SELECT 1 FROM comptes WHERE cle=? OR mail=?", (identifiant, identifiant.lower())).fetchone()
     finally: con.close()
     if c: return dict(c) | {"sel": "argon2"} | sans if c["totp"] or c["lecture"] or sans else None      # avec TOTP, seul un compte partagé, en lecture seule, s'en passe
+    if dici: return None                        # un compte d'ici, coupé ou pas encore activé : son homonyme du hub n'hérite pas de ses manuscrits
     h = app.config["AUTH_DB"] and porte.hub(app.config["AUTH_DB"], ("admin", "admin_centre"))(identifiant)
     return h and h | {"admin": True, "lecture": False} | sans
 
@@ -216,19 +218,22 @@ def installer():
     """Pages de connexion ; à appeler une fois la configuration connue."""
     aide = '<p class="doux">Démonstration publique : identifiant <b>soffoet</b>, mot de passe <b>soffoet</b>, pas de code.</p>' if app.config["VISITES"] else ""
     app.config["PORTE"] = porte.Porte(app, chercher, "Imprimatur", Path(app.config["DB"]).with_name("secret.key") if not app.config["VISITES"] else Path(app.config["VISITES"]).with_name("secret.key"), app.config["HOTE"], aide=aide, secours=secours, code=not (app.config["SANS_TOTP"] or app.config["VISITES"]))
+    app.config["PORTE"].attributs = lambda: "".join(f' data-{k}="{v}"' for k, v in affichage().items() if v not in ("auto", "normale"))      # valeurs prises dans AFFICHAGE : rien à échapper
     if app.config["OCULARIUM"]: app.config["PORTE"].apres = app.config["OCULARIUM"] + "/sortie"      # se déconnecter ferme les deux
+    app.config["PORTE"].publics = lambda: ("soffoet",) if app.config["VISITES"] else ()      # un compte que tout le monde partage : seules les limites par adresse le gardent
 
 
 @app.before_request
 def _auth():
     liaison_ = request.endpoint in ("liaison", "regler_figures") and "X-Liaison" in request.headers      # Ocularium, au nom d'un compte
+    if request.method != "POST" and (request.content_length or "Transfer-Encoding" in request.headers): abort(400)      # un GET avec un corps de formulaire passerait pour une lecture et écrirait quand même
     if request.method == "POST" and not liaison_:                # une requête venue du site, sinon rien
         src = urllib.parse.urlparse(request.headers.get("Origin") or request.headers.get("Referer") or "").netloc
         if not src or src not in {request.host, *app.config["HOTE"].split()}: abort(403)      # « Origin: null » vient d'une page isolée : pas du site
     if request.endpoint in ("connexion", "deconnexion", "static", "invitation", "ouvrir_lien", "sortie"): return
     c = par_liaison() if liaison_ else app.config["PORTE"].qui()
     if not c: return app.config["PORTE"].refuser()
-    g.compte, g.admin, g.lecture, g.qui = c["cle"], bool(c["admin"]), bool(c["lecture"]), c["nom"]; g.lien = c.get("lien")
+    g.compte, g.admin, g.lecture, g.qui = c["cle"], bool(c["admin"]), bool(c["lecture"]), c["nom"]; g.lien = c.get("lien") if isinstance(c.get("lien"), dict) else None      # un compte a aussi une colonne « lien » : l'empreinte de son lien d'activation
     if g.lien and (request.endpoint not in ("lire", "export", "servir_figure", "passe", "liaison")): return redirect("/lire") if request.method == "GET" else abort(403)      # un invité n'a qu'une page
     if g.lecture and request.method == "POST" and request.endpoint != "parametres": abort(403)      # l'affichage ne touche que son cookie
     if app.config["VISITES"]: ouvrir_visite()
@@ -249,8 +254,9 @@ def ouvrir_visite():
                 try:
                     if x.is_dir(): vieux_.append((x.stat().st_mtime, x))
                 except FileNotFoundError: pass
-            for _, vieux in sorted(vieux_):
+            for quand_, vieux in sorted(vieux_):
                 if len([*R.iterdir()]) < 150 and shutil.disk_usage(R).free > 100 << 20: break
+                if time.time() - quand_ < 1800: abort(503)      # tous les espaces servent : celui d'un visiteur au travail n'est pas repris pour un nouveau venu
                 shutil.rmtree(vieux, ignore_errors=True)
             g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key", "ia.json", "courrier.json", "bases.json"]); d = R / c
     try: os.utime(d)
@@ -305,7 +311,8 @@ def nom(mid): return next((m["nom"] for m in g.membres if m["id"] == mid), "?")
 
 # ---------- texte : paragraphes, différences, citations ----------
 md = MarkdownIt("commonmark", {"html": False}).enable("table").disable("image")      # une image vient de la base, jamais d'une adresse : LibreOffice irait la chercher
-OBJET = re.compile(r"(?:!\[(?P<legende>.*)\]\(fig:(?P<fig>[\w.-]+)\)|(?:Table|Tableau)\s*:\s*(?P<titre>.*?)\s*\{#tbl:(?P<tbl>[\w.-]+)\})", re.S)
+md.validateLink = lambda u: bool(re.match(r"(?:https?:|mailto:|#)", u.strip(), re.I))      # ni smb:, ni macro:, ni chemin de fichier : le lien part aussi dans le Word
+OBJET = re.compile(r"(?:!\[(?P<legende>.*)\]\(fig:(?P<fig>[\w.-]+)\)|(?:Table|Tableau)\s*:(?P<titre>.*?)\{#tbl:(?P<tbl>[\w.-]+)\})", re.S)      # un seul morceau prend les blancs : trois qui se les partagent, c'était un temps cubique
 CHIFFRE = re.compile(r"\[@stat:(\d{1,6})\.(\w{1,20})\]")      # un chiffre calculé : [@stat:3.effet]
 CITE = re.compile(r"( ?)\[(@[\w:.-]+(?:\s*;\s*@[\w:.-]+)*)\]")
 
@@ -317,6 +324,12 @@ def propre(t): return re.sub(r"\n{3,}", "\n\n", t.replace("\r\n", "\n").replace(
 def blocs(t): return [b for b in re.split(r"\n\s*\n", propre(t)) if b.strip()]
 
 
+def plan(t):
+    """Les titres d'une partie : [(retrait 0 à 2, titre nu, n° du bloc où il se trouve)]. Titre « ## », sous-titre « ### », sous-sous-titre « #### »."""
+    # ponytail: un « # » dans un bloc de code compterait pour un titre ; une thèse n'a pas de code
+    return [(min(max(len(m[1]), 2), 4) - 2, Markup(md.renderInline(CITE.sub("", m[2]))).striptags().strip(), i) for i, b in enumerate(blocs(t)) for l in b.split("\n") if (m := re.match(r" {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*$", l)) and m[2]]
+
+
 def est_objet(k): return k[:4] in ("fig:", "tbl:")
 def cles(t, objets=False): return [k for m in CITE.finditer(t) for k in (x.strip()[1:] for x in m[2].split(";")) if est_objet(k) == objets and not k.startswith("stat:")]
 
@@ -324,7 +337,7 @@ def cles(t, objets=False): return [k for m in CITE.finditer(t) for k in (x.strip
 def objet(b):
     """(clé, légende) si ce paragraphe est une figure ou le titre d'un tableau, sinon None."""
     m = OBJET.fullmatch(b.strip())
-    return m and ((f"fig:{m['fig']}", m["legende"].strip()) if m["fig"] else (f"tbl:{m['tbl']}", m["titre"]))
+    return m and ((f"fig:{m['fig']}", m["legende"].strip()) if m["fig"] else (f"tbl:{m['tbl']}", m["titre"].strip()))
 
 
 def numeroter(textes, connues):
@@ -398,7 +411,8 @@ def rendre(t, num, largeur=None):
 
 def mots(a, b):
     """Différence mot à mot, en HTML échappé."""
-    A, B = (re.findall(r"\s+|\w+|[^\w\s]", x) for x in (a, b)); out = []
+    A, B = (re.findall(r"\s+|\w+\s?|[^\w\s]", x) for x in (a, b)); out = []      # l'espace reste collée à son mot : sans le jeton « espace » partout, difflib va vingt fois plus vite
+    if len(A) * len(B) > 1_500_000: return Markup("<del>{}</del><ins>{}</ins>").format(a, b)      # ponytail: au-delà de mille mots de part et d'autre, tout l'ancien puis tout le nouveau
     for op, i, j, k, l in difflib.SequenceMatcher(None, A, B, autojunk=False).get_opcodes():
         if op == "equal":
             out.append(escape("".join(A[i:j])))
@@ -452,6 +466,7 @@ def parties(pid):
 
 # ---------- calendrier et alertes ----------
 def jour(s): return date.fromisoformat(s[:10])
+def jour_saisi(s): d = jour(s); 2000 <= d.year <= 2100 or (_ for _ in ()).throw(ValueError("date hors du siècle")); return d      # « 0001-01-01 » passait, puis le calendrier débordait sur chaque page
 
 
 def ouvre(d):
@@ -554,13 +569,19 @@ def _envoyer(db, i, objet, corps, m=None, vers_=None):
 
 
 # ---------- références ----------
-def simple(s): return re.sub(r"[^a-z0-9]+", " ", unicodedata.normalize("NFKD", html.unescape(re.sub(r"<[^>]+>", "", s or ""))).encode("ascii", "ignore").decode().lower()).strip()
+def simple(s): return re.sub(r"[^a-z0-9]+", " ", unicodedata.normalize("NFKD", html.unescape(re.sub(r"<[^<>]+>", "", s or ""))).encode("ascii", "ignore").decode().lower()).strip()
 def annee(c): return str(((c.get("issued") or {}).get("date-parts") or [[""]])[0][0] or "")
 def auteur(c): a = (c.get("author") or [{}])[0]; return a.get("family") or a.get("literal") or a.get("name") or ""
 def titre(c): t = c.get("title") or ""; return html.unescape(t[0] if isinstance(t, list) and t else t or "")
 
 
 def initiales(p): return "".join(m if m.isupper() and len(m) < 4 else m[0] for m in re.sub(r"[^\w\s-]", "", p).replace("-", " ").split())      # « Claude Jean » et « CJ » → CJ
+
+
+def ref_saine(c):
+    """Une référence venue d'un fichier a la forme attendue : sinon la page Références, qui porte le bouton pour la retirer, tomberait avec elle."""
+    try: return isinstance(c, dict) and bool(titre(c)) and isinstance(c.get("DOI") or "", str) and bool(vancouver(c)) and annee(c) is not None and auteur(c) is not None
+    except Exception: return False
 
 
 def vancouver(c):
@@ -576,7 +597,7 @@ def lire_json(url):
     for essai in (0, 1):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "imprimatur/0.1"}), timeout=20) as r:
-                return 200, json.load(r)
+                return 200, json.loads(r.read(16 << 20))
         except urllib.error.HTTPError as e:
             if e.code != 429 or essai:
                 return e.code, None
@@ -591,8 +612,8 @@ ZOTERO = "https://api.zotero.org"
 def zotero_lire(z, lire=None):
     """[(clé Zotero, clé de citation ou None, CSL)] de toute la bibliothèque ou collection. Lecture seule."""
     def web(u):
-        with urllib.request.urlopen(urllib.request.Request(ZOTERO + u, headers={"Zotero-API-Version": "3", "User-Agent": "imprimatur/0.1"} | ({"Zotero-API-Key": z["cle"]} if z.get("cle") else {})), timeout=25) as r:
-            return json.load(r), int(r.headers.get("Total-Results") or 0)
+        with donnees.ouvreur().open(urllib.request.Request(ZOTERO + u, headers={"Zotero-API-Version": "3", "User-Agent": "imprimatur/0.1"} | ({"Zotero-API-Key": z["cle"]} if z.get("cle") else {})), timeout=25) as r:      # une redirection emporterait la clé
+            return json.loads(r.read(32 << 20)), int(r.headers.get("Total-Results") or 0)
     base, out, debut, total = f"/{z['type']}/{z['id']}" + (f"/collections/{z['collection']}" if z.get("collection") else ""), [], 0, 1
     while debut < min(total, 3000):             # ponytail: tout relire à chaque synchro ; passer à ?since=version au-delà de quelques milliers
         X, total = (lire or web)(f"{base}/items/top?include=csljson,data&limit=100&start={debut}"); debut += 100
@@ -611,7 +632,7 @@ def zotero_fusion(con, pid, X):
     with con:
         for zkey, cle, c in X:
             c = {k: v for k, v in c.items() if k != "id"}; doi, ti = signe(c); libres = [r for r in R if r["id"] not in vus]
-            r = next((r for r in libres if r["zkey"] == zkey), None) or next((r for r in libres if not r["zkey"] and ((doi and signe(r["c"])[0] == doi) or signe(r["c"])[1] == ti)), None)
+            r = next((r for r in libres if r["zkey"] == zkey), None) or (doi and next((r for r in libres if not r["zkey"] and signe(r["c"])[0] == doi), None)) or next((r for r in libres if not r["zkey"] and simple(titre(c)) and signe(r["c"])[1] == ti and not (doi and signe(r["c"])[0])), None)      # deux « Reply » de la même année, DOI différents, ne sont pas la même référence
             if not r:
                 k = cle_libre(c | {"id": cle or ""}, prises); prises.add(k); con.execute("INSERT INTO refs(projet,cle,csl,zkey) VALUES(?,?,?,?)", (pid, k, json.dumps(c, ensure_ascii=False), zkey)); bilan["ajoutées"] += 1; continue
             vus.add(r["id"]); change = {k: v for k, v in r["c"].items() if k != "id"} != c
@@ -653,7 +674,8 @@ def verifier(db, pid):
     try:
         con = ouvrir(db)
         for r in con.execute("SELECT * FROM refs WHERE projet=? ORDER BY id", (pid,)).fetchall():
-            etat, detail = controler(json.loads(r["csl"]))
+            try: etat, detail = controler(json.loads(r["csl"]))
+            except Exception: etat, detail = "introuvable", "référence mal formée : retire-la, puis ajoute-la de nouveau"
             with con:
                 con.execute("UPDATE refs SET etat=?, detail=?, verifie=? WHERE id=? AND csl=?", (etat, detail, maintenant(), r["id"], r["csl"]))
             time.sleep(1)                       # Crossref limite les demandes rapprochées
@@ -693,11 +715,20 @@ def il_y_a(s):
     return "aujourd'hui" if n <= 0 else "hier" if n == 1 else f"il y a {n} jours"
 
 
-app.jinja_env.globals.update(affichage=lambda: affichage(), NON_REPRIS=retour.NON_REPRIS, nouveautes=lambda: nouveautes(), SANS_TOTP=lambda: app.config["SANS_TOTP"], OCULARIUM=lambda: app.config["OCULARIUM"], jouable=jouable, VISITES=lambda: bool(app.config["VISITES"]), ROLES_=ROLES, APPELS=APPELS, nom=nom, AVIS=AVIS, jj=jj, g=g, PAGINATIONS=PAGINATIONS)
+app.jinja_env.globals.update(plan=plan, affichage=lambda: affichage(), NON_REPRIS=retour.NON_REPRIS, nouveautes=lambda: nouveautes(), SANS_TOTP=lambda: app.config["SANS_TOTP"], OCULARIUM=lambda: app.config["OCULARIUM"], jouable=jouable, VISITES=lambda: bool(app.config["VISITES"]), ROLES_=ROLES, APPELS=APPELS, nom=nom, AVIS=AVIS, jj=jj, g=g, PAGINATIONS=PAGINATIONS)
 
 
 def page(gabarit, onglet="manuscrit", code=200, **k): return render_template(gabarit, p=g.p, onglet=onglet, m=g.m, **k), code
-def champ(n): return request.form.get(n, "").strip()
+JETON = re.compile(r"(/(?:lire|invitation)/|billet=)[\w.~%-]+")
+def masquer(s): return JETON.sub(r"\1…", s)      # la base ne garde que l'empreinte d'un lien : le journal d'accès ne doit pas garder le lien lui-même
+def champ(n): return request.form.get(n, "").strip() if request.method == "POST" else ""      # seul un POST écrit : les garde-fous de rôle, d'origine et d'archive ne regardent que lui
+
+
+LONG = 300_000      # signes d'une partie : au-delà d'une thèse entière, et le rendu Markdown devient lent pour tout le monde
+
+
+def texte_poste(n="texte", plafond=LONG):
+    t = propre(request.form.get(n, "")); len(t) > plafond and abort(Response(f"Texte trop long : {plafond} signes au plus.", 413)); return t
 
 
 def mes_projets(): return q("SELECT * FROM projets WHERE id=?", g.lien["projet"]) if g.get("lien") else [p for p in q("SELECT * FROM projets ORDER BY demo, id") if p["demo"] or any(g.compte in (m["compte"] or "").split() for m in q("SELECT compte FROM membres WHERE projet=?", p["id"]))]
@@ -707,7 +738,7 @@ def mes_projets(): return q("SELECT * FROM projets WHERE id=?", g.lien["projet"]
 def accueil():
     P = [p for p in mes_projets() if not p["archive"]]
     for p in P:
-        projet(p["id"]); p["parties"], p["alertes"] = parties(p["id"]), alertes(p); p["suivant"] = next((j for j in calendrier(p) if not j["ok"]), None); p["reste"] = un("SELECT count(*) c FROM taches WHERE projet=? AND fait IS NULL", p["id"])["c"] if not p["source"] or g.m["role"] == "interne" else 0      # liste de travail de l'auteur
+        p["these"] = projet(p["id"])["these"]; p["parties"], p["alertes"] = parties(p["id"]), alertes(p); p["suivant"] = next((j for j in calendrier(p) if not j["ok"]), None); p["reste"] = un("SELECT count(*) c FROM taches WHERE projet=? AND fait IS NULL", p["id"])["c"] if not p["source"] or g.m["role"] == "interne" else 0      # liste de travail de l'auteur
     return render_template("accueil.html", P=P, p=None, m=None, SV=etat_sauvegarde() if g.admin else None)
 
 
@@ -743,22 +774,25 @@ def fils(paid, texte):
 def voir_partie(pid, paid):
     projet(pid); partie(pid, paid); pa = next(x for x in parties(pid) if x["id"] == paid); num = numeros(pid); ouverte(paid)
     mienne = next((r for r in pa["attente"] if r["relecteur"] == g.m["id"]), None)
-    return page("partie.html", pa=pa, B=[rendre(b, num) for b in blocs(pa["texte"])], F=fils(paid, pa["texte"]), mienne=mienne,
+    return page("partie.html", enregistre=session.pop("enregistre", "") == f"{pid}-{paid}", pa=pa, plan=plan(pa["texte"]), B=[rendre(b, num) for b in blocs(pa["texte"])], F=fils(paid, pa["texte"]), mienne=mienne,
                 V=q("SELECT * FROM versions WHERE partie=? ORDER BY n DESC", paid), relecteurs=[m for m in g.membres if m["role"] in ("directeur", "relecteur") and m["id"] not in {r["relecteur"] for r in pa["attente"]}])
 
 
 @app.route("/p/<int:pid>/partie/<int:paid>/ecrire", methods=["GET", "POST"])
 def ecrire_partie(pid, paid):
-    projet(pid, "interne"); partie(pid, paid); pa = next(x for x in parties(pid) if x["id"] == paid); refs = dict(refs=[r["cle"] for r in q("SELECT cle FROM refs WHERE projet=? ORDER BY cle", pid)], objets=list({f["cle"]: f | {"legende": poser_chiffres(f["legende"])} for f in figures_de(pid)}.values()), images=sorted(images(pid)), chiffres=[(f"stat:{n}.{k}", f"{v} ({DITS.get(k, k)}, calcul n° {n})") for n, a in analyses(pid).items() for k, v in a["R"]["chiffres"].items()])
+    dit_ref = lambda k, c: " ".join(str(x) for x in (((c.get("author") or [{}])[0].get("family") or k), (((c.get("issued") or {}).get("date-parts") or [[""]])[0] or [""])[0]) if x) + (" · " + c["title"][:60] if c.get("title") else "")      # « Khong 2016 · Sampling… » plutôt que la clé
+    projet(pid, "interne"); partie(pid, paid); pa = next(x for x in parties(pid) if x["id"] == paid); refs = dict(refs=[(r["cle"], dit_ref(r["cle"], json.loads(r["csl"]))) for r in q("SELECT cle, csl FROM refs WHERE projet=? ORDER BY cle", pid)], objets=list({f["cle"]: f | {"legende": poser_chiffres(f["legende"])} for f in figures_de(pid)}.values()), images=sorted(images(pid)), chiffres=[(f"stat:{n}.{k}", f"{v} ({DITS.get(k, k)}, calcul n° {n})") for n, a in analyses(pid).items() for k, v in a["R"]["chiffres"].items()])
     b = un("SELECT * FROM brouillons WHERE partie=? AND qui=?", paid, g.compte)
     if request.method == "GET":
         return page("ecrire.html", pa=pa, texte=b["texte"] if b else pa["texte"], base=b["base"] if b else pa["n"], refs=refs, conflit=False, b=b)
-    texte = propre(request.form.get("texte", ""))
+    texte = texte_poste()
     with seul():                                # deux enregistrements au même instant : le second voit la version du premier
         g.pop("parties"); pa = next(x for x in parties(pid) if x["id"] == paid); conflit = texte != pa["texte"] and champ("base") != str(pa["n"])
         if texte != pa["texte"] and not conflit: ecrire("INSERT INTO versions(partie,n,texte,par,quand,note) VALUES(?,?,?,?,?,?)", paid, pa["n"] + 1, texte, g.m["id"], maintenant(), champ("note"))
         if not conflit: ecrire("DELETE FROM brouillons WHERE partie=? AND qui=?", paid, g.compte)
+        if texte != pa["texte"] and not conflit: flash(f"Version {pa['n'] + 1} enregistrée.", "ok")
     if conflit: return page("ecrire.html", pa=pa, texte=texte, base=pa["n"], refs=refs, conflit=True, b=b, code=409)
+    session["enregistre"] = f"{pid}-{paid}"      # dit à la page suivante d'effacer la copie du navigateur ; un simple « ?enregistre= » dans un lien reçu l'effaçait aussi
     return redirect(f"/p/{pid}/partie/{paid}?enregistre={paid}")
 
 
@@ -766,7 +800,7 @@ def ecrire_partie(pid, paid):
 def garder_brouillon(pid, paid):
     """Ce qui se tape, gardé au fil de l'eau : ni version, ni signal aux relecteurs, et personne d'autre ne le voit.
     jeton : l'état que ce navigateur a vu. Un autre appareil a écrit depuis : 409, rien n'est écrasé."""
-    projet(pid, "interne"); partie(pid, paid); texte = propre(request.form.get("texte", "")); jeton = ""
+    projet(pid, "interne"); partie(pid, paid); texte = texte_poste(); jeton = ""
     with seul():
         b = un("SELECT jeton, quand FROM brouillons WHERE partie=? AND qui=?", paid, g.compte) or {"jeton": "", "quand": ""}; v = un("SELECT n, texte, par FROM versions WHERE partie=? ORDER BY n DESC LIMIT 1", paid) or {"n": 0, "texte": "", "par": None}
         if champ("jeton") != b["jeton"]: return {"quand": b["quand"]}, 409
@@ -777,7 +811,7 @@ def garder_brouillon(pid, paid):
 
 @app.post("/p/<int:pid>/apercu")
 def apercu(pid):
-    projet(pid); t = propre(request.form.get("texte", "")); paid = request.form.get("partie", 0, int)      # numéros du manuscrit entier, avec ce texte à la place de l'ancien
+    projet(pid); t = texte_poste(); paid = request.form.get("partie", 0, int)      # numéros du manuscrit entier, avec ce texte à la place de l'ancien
     return str(rendre(t, numeroter([t if x["id"] == paid else x["texte"] for x in parties(pid)], {r["cle"] for r in q("SELECT cle FROM refs WHERE projet=?", pid)})))
 
 
@@ -801,6 +835,7 @@ def demander(pid, paid):
         if neuve: r = ecrire("INSERT INTO relectures(partie,n,relecteur,demandee) VALUES(?,?,?,?)", paid, pa["n"], qui["id"], maintenant())
         if neuve and g.m["role"] == "interne":
             mail(p, qui, f"Relecture demandée : {pa0['titre']}", f"{g.m['nom']} te demande de relire « {pa0['titre']} », version {pa['n']}.", f"/p/{pid}/relecture/{r}")
+        if g.m["role"] == "interne": flash(f"Relecture de la version {pa['n']} demandée à {qui['nom']}." if neuve else f"{qui['nom']} a déjà cette relecture à rendre : rien de plus n'est parti.", "ok" if neuve else "att")
     return redirect(f"/p/{pid}/partie/{paid}" if g.m["role"] == "interne" else f"/p/{pid}/relecture/{r}")
 
 
@@ -854,7 +889,7 @@ def relire(pid, rid):
 def commenter(pid, rid):
     _, r = ma_relecture(pid, rid); B = blocs(r["texte"]); i = request.form.get("bloc", -1, int)
     if r["rendue"] or not 0 <= i < len(B): abort(400)
-    propose = propre(request.form.get("propose", "")); propose = None if not propose or propose == B[i] else propose; texte = champ("texte") or ("Correction proposée." if propose else "")
+    propose = texte_poste("propose", 20_000); propose = None if not propose or propose == B[i] else propose; texte = champ("texte") or ("Correction proposée." if propose else "")
     if texte: ecrire("INSERT INTO commentaires(relecture,bloc,texte,propose) VALUES(?,?,?,?)", rid, i, texte, propose)
     return redirect(f"/p/{pid}/relecture/{rid}#b{i}")
 
@@ -877,6 +912,7 @@ def rendre_relecture(pid, rid):
             n = len(C); s = "s" if n > 1 else ""
             mail(p, i, f"{r['titre']} : {AVIS[avis]}", f"{g.m['nom']} a relu « {r['titre']} », version {r['n']}.\nAvis : {AVIS[avis]}. {n or 'Aucun'} commentaire{s}, dont {sum(bool(c['propose']) for c in C)} avec correction proposée."
                  + (f"\n\n« {champ('resume')} »" if champ("resume") else ""), f"/p/{pid}/partie/{r['partie']}")
+    if neuve: flash(f"Relecture rendue : {AVIS[avis]}, {len(C) or 'aucun'} commentaire{'s' if len(C) > 1 else ''}. L'interne en est averti.", "ok")
     return redirect(f"/p/{pid}/partie/{r['partie']}")
 
 
@@ -915,7 +951,7 @@ def regler(pid):
     p = projet(pid, "interne", "directeur"); acte = champ("acte")
     try:
         if acte == "dates":
-            ecrire("UPDATE projets SET visee=?, limite=? WHERE id=?", jour(champ("visee")).isoformat(), jour(champ("limite")).isoformat(), pid)
+            ecrire("UPDATE projets SET visee=?, limite=? WHERE id=?", jour_saisi(champ("visee")).isoformat(), jour_saisi(champ("limite")).isoformat(), pid)
         elif acte in ("fait", "defait"):
             ecrire("UPDATE jalons SET fait=? WHERE id=? AND projet=?", maintenant() if acte == "fait" else None, int(champ("jalon")), pid)
         elif acte == "delais":
@@ -1081,7 +1117,7 @@ def voir_appuis(pid):
 def livres(pid):
     """Une phrase cherchée dans les bases du service. En POST : une phrase de manuscrit n'a rien à faire dans une adresse ni dans un journal. Rien n'est gardé."""
     projet(pid, "interne", "directeur", "relecteur"); B = lire_bases(); T = []
-    phrase = re.sub(r"\s+([.,;])", r"\1", re.sub(r"⟦\w+⟧|\s+", " ", designer(poser_chiffres(champ("phrase")), ""))).strip()[:2000] if request.method == "POST" else ""
+    phrase = re.sub(r"\s+([.,;])", r"\1", re.sub(r"⟦\w+⟧|\s+", " ", designer(poser_chiffres(champ("phrase")[:4000]), ""))).strip()[:2000] if request.method == "POST" else ""
     if phrase and B:
         if len(phrase) < 8: abort(400)
         def une(b):
@@ -1146,7 +1182,7 @@ def regler_figures(pid):
         ecrire("DELETE FROM images WHERE id=?", i["id"])
         if not un("SELECT 1 FROM images WHERE fichier=?", i["fichier"]): (dossier_images() / i["fichier"]).unlink(missing_ok=True)
         return redirect(ici)
-    f = request.files.get("image"); cle = ajouter_image(pid, f.read() if f else b"", champ("cle") or Path(f.filename or "").stem if f else "", nombre(champ("um")), source=s if (s := champ("source")) and SOURCE.fullmatch(s) else None)
+    f = request.files.get("image"); cle = ajouter_image(pid, f.read() if f else b"", (champ("cle") or Path(f.filename or "").stem)[:200] if f else "", nombre(champ("um")), source=s if (s := champ("source")) and SOURCE.fullmatch(s) else None)
     if not cle: return redirect(ici + "?souci=image")
     return redirect(ici + "?ajoutee=" + cle)
 
@@ -1154,7 +1190,7 @@ def regler_figures(pid):
 def ajouter_image(pid, octets, nomf, um=None, recette=None, source=None, stat=None):
     """Clé de l'image rangée, ou None si ce n'est ni un PNG ni un JPEG. Le fichier d'origine n'est ni réduit ni recompressé."""
     try:
-        with Image.open(io.BytesIO(octets)) as im: genre, (l, h) = im.format, im.size; im.verify()
+        with Image.open(io.BytesIO(octets), formats=("PNG", "JPEG")) as im: genre, (l, h) = im.format, im.size; im.verify()      # ces deux décodeurs seulement : pas d'EPS, que Pillow confierait à Ghostscript
         ext = {"PNG": "png", "JPEG": "jpeg"}[genre]
     except Exception: return None
     if app.config["VISITES"] and sum(f.stat().st_size for f in dossier_images().glob("*")) + len(octets) > 40 << 20: return None
@@ -1180,7 +1216,7 @@ def manifeste(D, joints):
     """Même forme que les manifestes de données brutes habituels. Un chemin du serveur ou d'une machine locale n'en sort jamais."""
     noms = {d["id"]: d["nom"] for d in D}; ou = {"fichier": "conservé au service", "chemin": "conservé au service", "nominatif": "données nominatives, conservées localement, non diffusées"}
     L = [("file", "url", "downloaded", "size_bytes", "sha256", "nature", "licence", "derived_from", "script")] + [(d["nom"], "dans cette archive" if d["id"] in joints else d["lieu"] if d["origine"] == "adresse" else ou[d["origine"]], d["quand"], d["taille"], d["sha"], d["nature"], d["licence"], noms.get(d["issu"]), d["script"]) for d in D]
-    return "".join("\t".join(re.sub(r"\s+", " ", str(v if v is not None else "")) for v in l) + "\n" for l in L)
+    return "".join("\t".join(re.sub(r"^(?=[=+\-@])", "'", re.sub(r"\s+", " ", str(v if v is not None else ""))) for v in l) + "\n" for l in L)      # une case qui commence par = + - @ serait une formule dans un tableur
 
 
 def disponibilite(D, langue):
@@ -1199,7 +1235,7 @@ def octets_de(d):
     if d["copie"]: return (dossier_donnees() / d["copie"]).read_bytes()
     if d["origine"] == "adresse":
         if not donnees.adresse_permise(d["lieu"], lectures("adresse")): raise donnees.Refus("Adresse non déclarée par l'administrateur : notée, jamais ouverte.")
-        return donnees.telecharger(d["lieu"])
+        return donnees.telecharger(d["lieu"], du_reseau(d["lieu"]))
     c = donnees.permis(d["lieu"], lectures("dossier"))
     if not c: raise donnees.Refus("Dossier non déclaré par l'administrateur : noté, jamais ouvert.")
     if not c.is_file(): raise donnees.Refus("Ce n'est pas un fichier." if c.exists() else "Fichier introuvable.")
@@ -1211,13 +1247,19 @@ def releve(origine, lieu):
     """Ce qu'on peut savoir d'un chemin ou d'une adresse, sans rien ouvrir qui ne soit déclaré. Refus si c'est nominatif."""
     x = dict(taille=None, modifie=None, sha=None, nombre=None, etat="noté sans être ouvert")
     if origine == "adresse" and donnees.adresse_permise(lieu, lectures("adresse")):
-        o = donnees.telecharger(lieu); x.update(taille=len(o), sha=hashlib.sha256(o).hexdigest(), etat="lu")
+        o = donnees.telecharger(lieu, du_reseau(lieu)); x.update(taille=len(o), sha=hashlib.sha256(o).hexdigest(), etat="lu")
         if donnees.ext(urllib.parse.urlparse(lieu).path) in donnees.TABLEAUX: donnees.sain(o, urllib.parse.urlparse(lieu).path)
     elif origine == "chemin" and (c := donnees.permis(lieu, lectures("dossier"))):
         if not c.exists(): raise donnees.Refus("Rien à cet endroit sur le serveur.")
         if c.is_file() and donnees.ext(c.name) in donnees.TABLEAUX and c.stat().st_size <= donnees.LU_MAX: donnees.sain(c.read_bytes(), c.name)
         t, m, s, n = donnees.mesurer(c); x.update(taille=t, modifie=m, sha=s, nombre=n, etat="lu")
     return x
+
+
+def du_reseau(url):
+    """L'adresse reste dans le réseau du service : on la joint sans le proxy de l'environnement."""
+    try: return not ia.dehors(url)
+    except ia.Panne: return False
 
 
 def verifier_depot(octets, nomf):
@@ -1462,6 +1504,7 @@ def produire(p, fmt):
                         if d["nature"] == "brute" or d["origine"] not in ("fichier", "chemin"): raise donnees.Refus("données brutes" if d["nature"] == "brute" else ORIGINES[d["origine"]])
                         o, n = octets_de(d), f"{d['id']}_{Path(d['lieu']).name}"
                         if donnees.ext(n) in donnees.TABLEAUX: donnees.sain(o, n)      # le fichier a pu changer depuis qu'il a été déclaré
+                        elif donnees.ext(n) not in donnees.IMAGES: raise donnees.Refus("ni un tableau ni une image : rien ne peut y chercher des colonnes nominatives")
                         z.writestr("donnees/" + n, o); S[d["id"]] = hashlib.sha256(o).hexdigest()
                     except (donnees.Refus, OSError) as e: restees.append(f"- {d['nom']} : {e if isinstance(e, donnees.Refus) else 'fichier illisible'}\n")
                 z.writestr("donnees/MANIFEST.tsv", manifeste(D, S))
@@ -1722,7 +1765,7 @@ def comparer(p, nomf, octets):
         if "word/document.xml" in N: word, N = octets, []
         else:
             if n := next((n for n in N if nu(n).lower().endswith(".docx")), None): word = z.read(n)
-            if any(n.lower().endswith(".md") for n in N): doc = importer.lire_zip(octets, cle_libre)
+            if any(n.lower().endswith(".md") for n in N): doc = importer.lire_zip(octets, cle_libre, saine=ref_saine)
             if n := next((n for n in N if nu(n) == "imprimatur.json"), None): x = json.loads(z.read(n)); E, S = x["parties"], x["donnees"]
     elif nomf.lower().endswith(".md"): doc = importer.lire(octets.decode("utf-8"), None, None, cle_libre)
     else: raise donnees.Refus("Il faut le Word de travail (.docx), le Markdown (.md) ou le dossier zip. Un ancien .doc ou un PDF ne se reprend pas.")
@@ -1732,6 +1775,7 @@ def comparer(p, nomf, octets):
         E = lu["empreintes"] or E; notes += lu["notes"]
         if not lu["parties"] and not doc: raise donnees.Refus("Aucun titre de partie dans ce Word : chaque partie doit commencer par un titre de style « Titre 1 ».")
     A = {cle_titre(x["titre"]): x for x in parties(pid)}; P, B, vus = [], {}, set()
+    if len(A) < len(parties(pid)): notes.append("Deux parties portent le même titre : au retour, seule la dernière est comparée. Renomme l'une des deux dans « Propriétés », puis emporte à nouveau.")
     for k, x in A.items(): B[k] = next((v for v in q("SELECT n, texte FROM versions WHERE partie=? ORDER BY n DESC", x["id"]) if empreinte(v["texte"]) == E.get(k)), None) or {"n": x["n"], "texte": x["texte"]}
     connue = any(E.get(k) == empreinte(B[k]["texte"]) for k in A); colle = lambda t: "\n\n".join(blocs(t))
     F = {}
@@ -1811,6 +1855,10 @@ def reprendre(pid):
     return page("retour.html", C=None, souci=souci, faites=faites, code=400 if souci else 200)
 
 
+@app.errorhandler(document.Occupe)
+def occupe(_): return "Trop d'exports sont déjà en cours : réessaie dans une minute.", 503, {"Retry-After": "60"}
+
+
 @app.errorhandler(413)
 def trop_gros(_): return f"Fichier trop gros : {request.max_content_length >> 20} Mo au plus. Pour reprendre un manuscrit, le Word seul suffit.", 413
 
@@ -1855,13 +1903,13 @@ def nouveau():
     if f and f.filename:
         o = f.read()
         if o[:4] == b"\xd0\xcf\x11\xe0": return refaire("Ancien format Word (.doc), ou Word protégé par un mot de passe : enregistre-le en .docx, sans mot de passe.")
-        try: doc = importer.lire(o.decode("utf-8"), None, None, cle_libre) if o[:2] != b"PK" else importer.lire_word(o, cle_libre) if "word/document.xml" in zipfile.ZipFile(io.BytesIO(o)).namelist() else importer.lire_zip(o, cle_libre, neuf=True)
+        try: doc = importer.lire(o.decode("utf-8"), None, None, cle_libre) if o[:2] != b"PK" else importer.lire_word(o, cle_libre) if "word/document.xml" in zipfile.ZipFile(io.BytesIO(o)).namelist() else importer.lire_zip(o, cle_libre, neuf=True, saine=ref_saine)
         except Exception as e: app.logger.warning("fichier de départ illisible : %s", type(e).__name__); return refaire("Fichier illisible : il faut un Word (.docx), un Markdown (.md) ou un zip exporté d'Imprimatur.")
         langue = doc["langue"]
     titre_ = champ("titre") or (doc or {}).get("titre"); limite = visee = ""
     if not titre_ or not champ("nom"): return refaire("Il manque le titre ou ton nom.")
     if genre == "these":
-        try: limite = jour(champ("limite")).isoformat(); visee = jour(champ("visee")).isoformat() if champ("visee") else ouvre(jour(limite) - timedelta(150)).isoformat()
+        try: limite = jour_saisi(champ("limite")).isoformat(); visee = jour_saisi(champ("visee")).isoformat() if champ("visee") else ouvre(jour(limite) - timedelta(150)).isoformat()
         except ValueError: return refaire("Pour une thèse, donne la fin de la phase 2.")
     with seul() as c:
         pid, mid = creer(c, titre_[:300], genre, langue, role, champ("nom")[:120], g.compte, champ("des")[:200] or (doc or {}).get("affiliation", ""), champ("auteurs")[:500] or (doc or {}).get("auteurs", ""), limite, visee, vide=not doc)
@@ -1877,12 +1925,19 @@ def comptes(): return {} if app.config["VISITES"] else {c["cle"]: c["nom"] for c
 def inviter(con, cid):
     """Lien d'activation, à usage unique, sept jours. Il remplace le mot de passe et le TOTP ; rien ne change tant qu'il ne sert pas."""
     j = secrets.token_urlsafe(24); con.execute("UPDATE comptes SET lien=?, lien_fin=?, attente=? WHERE id=?", (hashlib.sha256(j.encode()).hexdigest(), (datetime.now() + timedelta(7)).isoformat(timespec="seconds"), porte.secret_neuf(), cid))
-    return (f"https://{app.config['HOTE'].split()[0]}" if app.config["HOTE"] else "") + "/invitation/" + j
+    return (f"https://{app.config['HOTE'].split()[0]}" if app.config["HOTE"] else request.host_url.rstrip("/") if has_request_context() else "") + "/invitation/" + j      # sans nom public déclaré : l'adresse par laquelle l'administrateur est venu
+
+
+def au_hub(cle):
+    if not app.config["AUTH_DB"]: return False
+    h = sqlite3.connect(f"file:{app.config['AUTH_DB']}?mode=ro", uri=True)
+    try: return bool(h.execute("SELECT 1 FROM users WHERE username=?", (cle,)).fetchone())
+    finally: h.close()
 
 
 def nouveau_compte(con, nom_, lecture=False, admin=False):
     base_ = re.sub(r"[^a-z0-9]+", "-", simple(nom_)).strip("-") or "compte"; cle, n = base_, 1
-    while con.execute("SELECT 1 FROM comptes WHERE cle=?", (cle,)).fetchone(): n += 1; cle = f"{base_}-{n}"
+    while con.execute("SELECT 1 FROM comptes WHERE cle=?", (cle,)).fetchone() or au_hub(cle): n += 1; cle = f"{base_}-{n}"      # ni la clé d'un autre compte, ni celle d'un compte du hub : il prendrait ses manuscrits
     return con.execute("INSERT INTO comptes(cle,nom,lecture,admin,cree) VALUES(?,?,?,?,?)", (cle, nom_, int(lecture), int(admin), maintenant())).lastrowid
 
 
@@ -1984,8 +2039,11 @@ def archives(): return libre("archives.html", P=[p for p in mes_projets() if p["
 def dossier_permis(c, racines="RACINES"): return any(Path(c).resolve().is_relative_to(Path(r).resolve()) for r in app.config[racines])
 
 
-AFFICHAGE = {"theme": {"auto": "Comme l’appareil", "clair": "Clair", "sombre": "Sombre", "contraste": "Contraste fort", "terminal": "Terminal", "win98": "Windows 98"},
+AFFICHAGE = {"theme": {"auto": "Comme l’appareil", "clair": "Clair", "sombre": "Sombre", "malvoyant": "Malvoyant, fond noir", "malvoyant-clair": "Malvoyant, fond blanc", "terminal": "Terminal", "win98": "Windows 98", "synthwave": "Synthwave"},
              "taille": {"petite": "Petite", "normale": "Normale", "grande": "Grande", "geante": "Très grande"}, "largeur": {"normale": "Normale", "large": "Large", "pleine": "Toute la fenêtre"}}
+
+
+FANTAISIE = ("terminal", "win98", "synthwave")      # pour le plaisir : rangés à part, repliés
 
 
 def affichage():
@@ -2006,16 +2064,16 @@ def vers(ancre=""): return redirect("/parametres" + (f"?de={venu()}" if venu() e
 @app.route("/parametres", methods=["GET", "POST"])
 def parametres():
     if request.method == "POST":
-        neuf = {k: champ(k) for k, C in AFFICHAGE.items() if champ(k) in C} or abort(400); r = vers()
+        neuf = {k: champ(k) for k, C in AFFICHAGE.items() if champ(k) in C} or abort(400); ici = champ("ici"); r = redirect(ici, 303) if re.fullmatch(r"/(?!/)[\w/.-]*", ici) else vers()      # depuis le menu : on reste sur sa page
         r.set_cookie("affichage", ".".join((affichage() | neuf).values()), max_age=400 * 86400, samesite="Lax", httponly=True, secure=app.config["PORTE"].sur()); return r
     return page_parametres()
 
 
 def page_parametres(**k):
     c = app.config
-    if not g.admin or c["VISITES"]: return libre("parametres.html", de=venu(), serveur=None, AFFICHAGE=AFFICHAGE)
+    if not g.admin or c["VISITES"]: return libre("parametres.html", de=venu(), serveur=None, AFFICHAGE=AFFICHAGE, FANTAISIE=FANTAISIE)
     serveur = [("Connexion", "mot de passe seul" if c["SANS_TOTP"] else "mot de passe et code"), ("Visionneuse Ocularium", c["OCULARIUM"] or "non reliée"), ("Dossiers que je peux ouvrir en lecture", c["RACINES_DONNEES"]), ("Dossiers où je peux déposer", c["RACINES"])]
-    return libre("parametres.html", **dict(dict(F={}, souci=None, lien=None, FI={}, souci_ia=None, essai=None, FC={}, souci_mail=None, essai_mail=None, FB={}, souci_base=None, essai_base=None, au_choix=[]), **k), B=[{x: b[x] for x in ("nom", "url", "outil")} | {"jeton": bool(b["jeton"])} for b in lire_bases()], MC=(m := lire_courrier()) and m | {"mdp": bool(m["mdp"])}, MODES=courrier.MODES, MAILS_JOUR=MAILS_JOUR, script=bool(c["MAIL_SCRIPT"] and c["MAIL_A"]), mon_mail=mon_mail(), SV=etat_sauvegarde(), M=montrable(modele_ia()), ia_ici=reglage("ia").exists(), lance=c["MODELE"] if c["MAGOS"] else None, de=venu(), serveur=serveur, AFFICHAGE=AFFICHAGE, C=liste_comptes(), racines=c["RACINES"], lectures=c["RACINES_DONNEES"], D=[d | {"ouvert": ouvert(d)} for d in q("SELECT * FROM destinations ORDER BY nom")])
+    return libre("parametres.html", **dict(dict(F={}, souci=None, lien=None, FI={}, souci_ia=None, essai=None, FC={}, souci_mail=None, essai_mail=None, FB={}, souci_base=None, essai_base=None, au_choix=[]), **k), B=[{x: b[x] for x in ("nom", "url", "outil")} | {"jeton": bool(b["jeton"])} for b in lire_bases()], MC=(m := lire_courrier()) and m | {"mdp": bool(m["mdp"])}, MODES=courrier.MODES, MAILS_JOUR=MAILS_JOUR, script=bool(c["MAIL_SCRIPT"] and c["MAIL_A"]), mon_mail=mon_mail(), SV=etat_sauvegarde(), M=montrable(modele_ia()), ia_ici=reglage("ia").exists(), lance=c["MODELE"] if c["MAGOS"] else None, de=venu(), serveur=serveur, AFFICHAGE=AFFICHAGE, FANTAISIE=FANTAISIE, C=liste_comptes(), racines=c["RACINES"], lectures=c["RACINES_DONNEES"], D=[d | {"ouvert": ouvert(d)} for d in q("SELECT * FROM destinations ORDER BY nom")])
 
 
 @app.post("/parametres/bases")
@@ -2133,7 +2191,7 @@ def envoyer(pid):
             if d["genre"] == "dossier":
                 if not dossier_permis(d["cible"]): raise PermissionError
                 with open(Path(d["cible"]) / nomf, "xb") as f: f.write(octets)
-            else: urllib.request.build_opener(donnees.SansDetour).open(urllib.request.Request(d["cible"].rstrip("/") + "/" + nomf, octets, {"Content-Type": "application/octet-stream", "User-Agent": "imprimatur/0.1"}, method="PUT"), timeout=60).close()
+            else: donnees.ouvreur(du_reseau(d["cible"])).open(urllib.request.Request(d["cible"].rstrip("/") + "/" + nomf, octets, {"Content-Type": "application/octet-stream", "User-Agent": "imprimatur/0.1"}, method="PUT"), timeout=60).close()
             etat = "déposé"
         except Exception as e: etat = f"échec ({getattr(e, 'code', '') or type(e).__name__})"
         ecrire("INSERT INTO envois(projet,vers,fichier,par,quand,etat) VALUES(?,?,?,?,?,?)", pid, d["nom"], nomf, g.m["nom"], maintenant(), etat); return redirect(f"/p/{pid}/envoyer")
@@ -2152,7 +2210,7 @@ def tache(pid):
 # --- permis d'imprimer
 def resume_de(P):
     """(texte du résumé, mots-clés) d'après la partie dont le titre commence par « Résumé »."""
-    t = next((x["texte"] for x in P if simple(x["titre"]).startswith("resume")), ""); m = re.search(r"^\W*mots.?cl[ée]s\W*:\W*(.+)$", t, re.M | re.I)
+    t = next((x["texte"] for x in P if simple(x["titre"]).startswith("resume")), ""); m = re.search(r"^[^\w\n]*mots.?cl[ée]s[^\w\n]*:[^\w\n]*(.+)$", t, re.M | re.I)
     return (t[:m.start()] + t[m.end():] if m else t).strip(), m[1].strip(" *_") if m else ""
 
 
@@ -2298,6 +2356,7 @@ if __name__ == "__main__":
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=0)
     os.chmod(a.db, 0o600)                       # la base peut porter une clé Zotero
     import socket, struct, time
+    import gunicorn.glogging
     from gunicorn.app.base import BaseApplication
     from gunicorn.workers.gthread import ThreadWorker
 
@@ -2317,10 +2376,13 @@ if __name__ == "__main__":
                 except OSError: pass
             return r
 
+    class Journal(gunicorn.glogging.Logger):
+        def atoms(self, *a): return {k: masquer(v) if isinstance(v, str) else v for k, v in super().atoms(*a).items()}
+
     class Serveur(BaseApplication):
         def load_config(self):                  # un seul processus : essais de mot de passe, verrous et travaux en cours vivent en mémoire. ponytail: 100 fils ; au-delà, nginx devant
             for k, v in dict(bind=a.ecoute if a.ecoute.startswith("unix:") else f"[{a.ecoute}]:{a.port}" if ":" in a.ecoute else f"{a.ecoute}:{a.port}", workers=1, worker_class=Fils, threads=100, keepalive=0, timeout=120,
-                             limit_request_line=8190, umask=0o022, accesslog="-", control_socket_disable=True, when_ready=couper_les_muets).items(): self.cfg.set(k, v)
+                             limit_request_line=8190, umask=0o022, accesslog="-", logger_class=Journal, control_socket_disable=True, when_ready=couper_les_muets).items(): self.cfg.set(k, v)
 
         def load(self):                         # à chaque démarrage du processus qui sert : une lecture interrompue ne reste pas « en cours »
             with ouvrir(a.db) as c: c.execute("UPDATE guides SET etat='échec de la lecture (redémarrage)' WHERE etat='lecture en cours'")

@@ -2,7 +2,7 @@
 
 Le Word de travail garde en clair ce que Word ne connaît pas : [@cle] pour un appel, « [fig:cle] Légende » sous une figure, « [tbl:cle] Titre » sur un tableau.
 Un paragraphe laissé intact revient au caractère près : rebaser() rend l'original, jamais ce que Word en a gardé."""
-import difflib, html, io, json, re, zipfile
+import difflib, hashlib, html, io, json, re, zipfile
 import xml.etree.ElementTree as ET
 
 W, R_, A_, PIC = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}", "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}", "{http://schemas.openxmlformats.org/drawingml/2006/main}", "{http://schemas.openxmlformats.org/drawingml/2006/picture}"
@@ -49,8 +49,8 @@ class Mot:
     def xml(self, n):
         if n not in self.z.namelist(): return ET.Element("vide")
         if self.z.getinfo(n).file_size > 40 << 20: raise ValueError("morceau trop gros")      # le texte d'une thèse en fait un ou deux Mo ; 300 Mo de vide compressé rempliraient la mémoire
-        o = self.z.read(n)
-        if b"<!DOCTYPE" in o or b"<!ENTITY" in o: raise ValueError("document refusé")      # Word n'en écrit jamais
+        o = self.z.read(n).decode("utf-8-sig")      # Word écrit de l'UTF-8 ; en UTF-16, le contrôle qui suit ne verrait rien
+        if "<!DOCTYPE" in o or "<!ENTITY" in o: raise ValueError("document refusé")      # Word n'en écrit jamais
         return ET.fromstring(o)
 
     def champ(self, quoi):
@@ -165,6 +165,14 @@ def joindre(M):
     return out.strip().removesuffix("\\").strip()
 
 
+def marges(m):
+    """Ce que Word tient à côté du texte, et qui ne se voit pas dans ce qui est repris : commentaires, suivi des modifications, images liées."""
+    doc = m.xml("word/document.xml"); out = [f"Commentaire Word de {c.get(W + 'author') or '?'} : {' '.join(''.join(x.text or '' for x in c.iter(W + 't')).split())[:500]}" for c in m.xml("word/comments.xml").iter(W + "comment")]
+    if {x.tag for x in doc.iter()} & {W + "ins", W + "del", W + "moveTo", W + "moveFrom"}: out.append("Suivi des modifications : les ajouts sont pris, les suppressions appliquées.")
+    if any(b.get(R_ + "link") and not b.get(R_ + "embed") for b in doc.iter(A_ + "blip")): out.append("Une image liée, pas incluse dans le Word, est laissée de côté.")
+    return out
+
+
 def pertes(m, corps):
     """Ce que ce Word contient et qui ne sera pas repris : où, et le texte, pour pouvoir le recopier à la main."""
     texte = lambda e: " ".join("".join(x.text or "" for x in e.iter() if x.tag.endswith("}t")).split())[:300]; out, mises, titre = [], set(), ""
@@ -201,17 +209,15 @@ def lire(octets):
         if not P or P[-1][0].startswith(MEMOIRE): continue
         if g == "image":
             if re.match(r"\[fig:[\w.-]+\]", suivant[1]): continue                                       # l'image d'une figure connue : celle d'Imprimatur fait foi
-            cible = "word/" + t.lstrip("/").removeprefix("word/"); k = f"word-{len(neuves) + 1}"
+            cible = "word/" + t.lstrip("/").removeprefix("word/")
             if cible not in m.z.namelist(): notes.append("Une image liée, pas incluse dans le Word, est laissée de côté."); continue
-            neuves[k] = m.z.read(cible); leg = ""
+            o = m.z.read(cible); k = "word-" + hashlib.sha256(o).hexdigest()[:8]; neuves[k] = o; leg = ""      # nommée d'après son contenu : au retour suivant, une autre image collée n'est pas prise pour celle-ci
             if suivant[0] == "legende": leg = re.sub(r"^(\**)(?:Figure|Fig\.?)\s*\d*\s*[.:–-]?\s*", r"\1", suivant[1]); i += 1
             P[-1][1].append(f"![{leg}](fig:{k})")
         elif isinstance(g, int): P[-1][1].append("#" * g + " " + t)
         elif (o := re.match(r"\[(fig|tbl):([\w.-]+)\]\s*(.*)", t, re.S)): P[-1][1].append(f"![{o[3]}](fig:{o[2]})" if o[1] == "fig" else f"Table: {o[3]} {{#tbl:{o[2]}}}")
         else: P[-1][1].append(t)
-    for c in m.xml("word/comments.xml").iter(W + "comment"): notes.append(f"Commentaire Word de {c.get(W + 'author') or '?'} : {' '.join(''.join(x.text or '' for x in c.iter(W + 't')).split())[:500]}")
-    notes += pertes(m, corps if corps is not None else [])
-    if {x.tag for x in doc.iter()} & {W + "ins", W + "del", W + "moveTo", W + "moveFrom"}: notes.append("Suivi des modifications : les ajouts sont pris, les suppressions appliquées.")
+    notes += marges(m) + pertes(m, corps if corps is not None else [])
     try: E = next(json.loads(p[0].text) for p in m.xml("docProps/custom.xml") if p.get("name") == "imprimatur")
     except (StopIteration, ValueError, TypeError, IndexError): E = {}
     return dict(parties=[x for x in P if not x[0].startswith(MEMOIRE)], images=neuves, empreintes=E if isinstance(E, dict) else {}, notes=notes)

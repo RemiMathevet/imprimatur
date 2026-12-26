@@ -5,7 +5,7 @@
 
 chercher(identifiant) rend None ou un dict : cle, mdp (argon2, ou SHA-256 avec sel), sel, totp (secret base32, vide = pas de code), et ce que le site veut garder.
 Un compte coupé, un mot de passe ou un TOTP changé ferment aussitôt toutes les sessions."""
-import base64, hashlib, hmac, html, os, secrets, struct, threading, time
+import base64, hashlib, hmac, html, os, re, secrets, struct, threading, time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -15,6 +15,7 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 
 APPAREIL, SESSION = 30 * 86400, 7 * 86400
 FENETRE, ESSAIS = 900, {"compte": 20, "ip": 30, "deux": 5}     # échecs permis en 15 minutes
+ARGON = threading.BoundedSemaphore(4)       # un argon2 prend 64 Mio : cent à la fois rempliraient la mémoire
 
 
 def code_totp(secret, pas):
@@ -44,9 +45,8 @@ def bon_mdp(c, mdp):
     return hmac.compare_digest(hashlib.sha256((c["sel"] + mdp).encode()).hexdigest(), c["mdp"])
 
 
-PAGE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connexion · {nom}</title><link rel="icon" href="data:,">
-<style>:root{{color-scheme:light dark}}body{{font:16px/1.5 system-ui,sans-serif;max-width:22rem;margin:12vh auto 0;padding:0 16px}}h1{{font:600 1.5rem Georgia,serif}}label{{display:block;margin:14px 0}}input{{font:inherit;width:100%;box-sizing:border-box;padding:9px 10px;min-height:44px}}button{{font:inherit;font-weight:600;padding:9px 18px;min-height:44px}}.ko{{color:light-dark(#ac231b,#f08a81)}}.doux{{opacity:.75;font-size:.9rem}}</style></head>
-<body><h1>{nom}</h1>{souci}{aide}<form method="post" action="/connexion"><input type="hidden" name="suite" value="{suite}"><label>{libelle}<input name="identifiant" value="{identifiant}" autocomplete="username" autocapitalize="none" required autofocus></label><label>Mot de passe<input name="mdp" type="password" autocomplete="current-password" required></label>{code}<button>Entrer</button></form></body></html>"""
+PAGE = """<!doctype html><html lang="fr"{attributs}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connexion · {nom}</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/themes.css"></head>
+<body class="seuil"><h1><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke-width="2"/><path d="M7.5 12.5l3 3 6-7" stroke-width="2.4"/></svg>{nom}</h1>{souci}{aide}<form method="post" action="/connexion"><input type="hidden" name="suite" value="{suite}"><label>{libelle}<input name="identifiant" value="{identifiant}" autocomplete="username" autocapitalize="none" required autofocus></label><label>Mot de passe<input name="mdp" type="password" autocomplete="current-password" required></label>{code}<button>Entrer</button></form></body></html>"""      # habillée par la feuille de l'application, servie sans session
 CODE = """\n<label>Code à 6 chiffres<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="16"><span class="doux">Celui de ton application. Vide si cet appareil est déjà reconnu{codes}.</span></label>"""
 
 
@@ -63,6 +63,8 @@ class Porte:
         """hote : nom public, ou plusieurs séparés par une espace (cookies « Secure » quand on y passe). secours(cle, code) consomme un code de secours et dit s'il était bon. code=False : aucun compte n'a de code, la page n'en demande pas."""
         self.chercher, self.nom, self.hotes, self.libelle, self.aide, self.secours, self.code = chercher, nom, hote.split(), libelle, aide, secours, code
         self.echecs, self.pas, self.verrou, self.apres = {}, {}, threading.Lock(), "/connexion"      # apres : où mène la déconnexion
+        self.publics = lambda: ()                   # identifiants partagés par tout le monde (démonstration) : pas de limite « par compte », qui fermerait la porte à tous
+        self.attributs = lambda: ""                 # attributs de <html> de la page de connexion : l'application y met son habillage
         app.secret_key = cle_de(secret); self.signe = URLSafeTimedSerializer(app.secret_key, salt="appareil"); porte = self
 
         class Cookies(SecureCookieSessionInterface):
@@ -89,12 +91,16 @@ class Porte:
         if request.method == "GET" and "text/html" in request.headers.get("Accept", ""): return redirect("/connexion?suite=" + quote(request.full_path.rstrip("?")))
         return Response("Connexion requise", 401)
 
-    def cles(self, identifiant): i = identifiant.lower(); return (("deux", f"{i}|{self.ip()}"), ("compte", i), ("ip", self.ip()))
+    def cles(self, identifiant): i = identifiant.lower(); return (("deux", f"{i}|{self.ip()}"), *([] if i in self.publics() else [("compte", i)]), ("ip", self.ip()))
 
-    def bloque(self, identifiant, connu=False):
+    def bloque(self, identifiant, connu=False, essai=None):
+        """essai : l'instant de celui qui se présente, compté s'il passe. Compter et juger sous le même verrou : cent essais au même instant ne passent pas tous."""
         with self.verrou:
             t = time.time(); self.echecs = {k: v for k, L in self.echecs.items() if (v := [x for x in L if t - x < FENETRE])}
-            return any(len(self.echecs.get(k, ())) >= ESSAIS[k[0]] for k in self.cles(identifiant)[:1 if connu else 3])      # un appareil reconnu n'est pas gêné par les essais des autres
+            non = any(len(self.echecs.get(k, ())) >= ESSAIS[k[0]] for k in self.cles(identifiant)[:1 if connu else 3])      # un appareil reconnu n'est pas gêné par les essais des autres
+            if essai and not non:
+                for k in self.cles(identifiant): self.echecs.setdefault(k, []).append(essai)
+            return non
 
     def connaitre(self, r, c):
         """Ouvre la session et reconnaît l'appareil."""
@@ -118,20 +124,19 @@ class Porte:
             for k in self.cles(identifiant): self.echecs.setdefault(k, []).append(time.time())
 
     def connexion(self):
-        suite = request.values.get("suite", "/"); suite = suite if suite[:1] == "/" and suite[:2] not in ("//", "/\\") and "\n" not in suite and "\r" not in suite else "/"
+        suite = request.values.get("suite", "/"); suite = suite if re.fullmatch(r"/(?![/\\])[^\x00-\x20\\]*", suite) else "/"      # un chemin d'ici : Werkzeug ôte une tabulation en écrivant l'en-tête, et « /\t/ailleurs » deviendrait « //ailleurs »
         identifiant, souci, etat = request.form.get("identifiant", "").strip()[:120], "", 200
         if request.method == "POST":
-            c = self.chercher(identifiant)
-            if self.bloque(identifiant, c and self.reconnu(c)): souci, etat = "Trop d'essais. Attends un quart d'heure.", 429
+            c = self.chercher(identifiant); t = time.time()
+            if self.bloque(identifiant, c and self.reconnu(c), t): souci, etat = "Trop d'essais. Attends un quart d'heure.", 429
             else:
-                bon = bon_mdp(c or self.leurre(), request.form.get("mdp", "")[:500])
+                with ARGON: bon = bon_mdp(c or self.leurre(), request.form.get("mdp", "")[:500])
                 if c and bon and self.second(c, request.form.get("code", "").strip()[:16]):
-                    with self.verrou: self.echecs.pop(self.cles(identifiant)[0], None)
+                    with self.verrou: self.echecs.pop(self.cles(identifiant)[0], None); [L.remove(t) for k in self.cles(identifiant)[1:] if t in (L := self.echecs.get(k, []))]
                     return self.connaitre(redirect(suite, 303), c)
-                self.noter_echec(identifiant)
                 souci, etat = "Identifiant, mot de passe ou code refusé." if self.code else "Identifiant ou mot de passe refusé.", 401
         e = html.escape
-        return make_response(PAGE.format(nom=e(self.nom), souci=f'<p class="ko">{e(souci)}</p>' if souci else "", aide=self.aide, code=CODE.format(codes=" ; un code de secours marche aussi" if self.secours else "") if self.code else "", suite=e(suite), identifiant=e(identifiant), libelle=e(self.libelle)), etat)
+        return make_response(PAGE.format(attributs=self.attributs(), nom=e(self.nom), souci=f'<p class="ko">{e(souci)}</p>' if souci else "", aide=self.aide, code=CODE.format(codes=" ; un code de secours marche aussi" if self.secours else "") if self.code else "", suite=e(suite), identifiant=e(identifiant), libelle=e(self.libelle)), etat)
 
     def leurre(self):                           # un compte inconnu prend le même temps qu'un compte connu
         if not hasattr(self, "_leurre"): self._leurre = {"mdp": hacher(secrets.token_hex(8))}

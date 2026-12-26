@@ -28,7 +28,7 @@ def poste(b, entetes, methode, params=None, attente=60):
     note = methode.startswith("notifications/"); m = {"jsonrpc": "2.0", "method": methode, "params": params or {}} | ({} if note else {"id": 1}); fin = time.monotonic() + attente
     h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": "imprimatur/0.1"} | ({"Authorization": "Bearer " + b["jeton"]} if b["jeton"] else {}) | entetes
     try:
-        with urllib.request.build_opener(ia.SansDetour).open(urllib.request.Request(b["url"], json.dumps(m).encode(), h), timeout=attente) as r:
+        with ia.ouvreur(True).open(urllib.request.Request(b["url"], json.dumps(m).encode(), h), timeout=attente) as r:
             if note: return None, r.headers
             if r.headers.get_content_type() != "text/event-stream": d = json.loads(r.read(8 << 20))
             else:                               # un flux : des messages « data: » séparés par une ligne vide, dont un porte notre numéro

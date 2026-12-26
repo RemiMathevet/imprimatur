@@ -1,7 +1,7 @@
 """Lecture d'un guide du thésard et des articles cités par un modèle : celui du service (Magos, Ollama, llama.cpp…) ou, si l'administrateur le règle, un modèle extérieur au format OpenAI. Le modèle CITE ; le code vérifie la citation mot pour mot et calcule les jours ; un humain retient ou écarte."""
-import http.client, ipaddress, json, re, socket, subprocess, time, unicodedata, urllib.error, urllib.parse, urllib.request
+import http.client, ipaddress, json, re, socket, subprocess, tempfile, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 
-from donnees import SansDetour
+from donnees import SansDetour, ouvreur
 
 INDICES = re.compile(r"semaine|jours?\b|mois\b|délai|avant la soutenance|police|interligne|marge|justifi|recto|taille|lignes maximum|mots.?cl[ée]s|pagination|vancouver", re.I)
 NOMBRES = {k: i + 1 for i, k in enumerate("un deux trois quatre cinq six sept huit neuf dix".split())} | {"une": 1, "quinze": 15}
@@ -15,8 +15,18 @@ CONSIGNE = """Tu lis un extrait du guide du thésard d'une faculté de médecine
 Réponds seulement par ce JSON : {"delais": [{"libelle": "", "avant_soutenance": true, "citation": ""}], "forme": [{"champ": "", "valeur": "", "libelle": "", "citation": ""}]}"""
 
 
-def texte_pdf(octets):
-    return subprocess.run(["pdftotext", "-layout", "-", "-"], input=octets, capture_output=True, check=True, timeout=60).stdout.decode("utf-8", "replace")
+def texte_pdf(octets, plafond=4 << 20):
+    """Le texte d'un PDF, borné : une page citée mille fois en rendrait des centaines de Mo, tous gardés en mémoire."""
+    with tempfile.TemporaryFile() as f:
+        f.write(octets); f.seek(0)
+        p = subprocess.Popen(["pdftotext", "-layout", "-", "-"], stdin=f, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL); garde = threading.Timer(60, p.kill); garde.start()
+        try: o = p.stdout.read(plafond)
+        except BaseException: p.kill(); raise
+        finally: p.stdout.close()
+        if len(o) >= plafond: p.kill()          # assez lu : le reste ne servirait pas
+        p.wait(); garde.cancel()
+    if p.returncode and len(o) < plafond: raise subprocess.CalledProcessError(p.returncode, "pdftotext")
+    return o.decode("utf-8", "replace")
 
 
 def plat(s): return re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", s).lower()).strip()
@@ -50,8 +60,8 @@ def envoyer(consigne, texte, m): return (magos if m["genre"] == "magos" else com
 def magos(consigne, texte, m, attente):
     """Un travail dans la file de Magos ; « cas » = ne quitte jamais la machine."""
     def appel(chemin, corps=None):
-        with urllib.request.urlopen(urllib.request.Request(m["url"] + chemin, json.dumps(corps).encode() if corps else None, {"Content-Type": "application/json"}), timeout=attente + 20) as r:
-            return json.load(r)
+        with ouvreur(True).open(urllib.request.Request(m["url"] + chemin, json.dumps(corps).encode() if corps else None, {"Content-Type": "application/json"}), timeout=attente + 20) as r:      # Magos est sur la machine : jamais par un proxy
+            return json.loads(r.read(20 << 20))
     j = appel("/jobs", {"model": m["modele"], "system": consigne, "prompt": texte, "options": {"temperature": 0, "num_predict": 4000}, "timeout_s": attente, "keep_alive": "60s", "client_id": "imprimatur", "sensibilite": "cas"})
     r = appel(f"/jobs/{j['uuid']}/wait?timeout={attente}")
     if r["status"] != "done":
@@ -77,7 +87,7 @@ def compatible(consigne, texte, m, attente):
     entetes = {"Content-Type": "application/json", "User-Agent": "imprimatur/0.1"} | ({"Authorization": "Bearer " + m["cle"]} if m["cle"] else {})
     for tour in range(5):
         try:
-            with urllib.request.build_opener(SansDetour).open(urllib.request.Request(m["url"] + "/chat/completions", json.dumps(corps).encode(), entetes), timeout=attente) as r: d = json.loads(r.read(20 << 20)); break
+            with ouvreur(not m["hors"]).open(urllib.request.Request(m["url"] + "/chat/completions", json.dumps(corps).encode(), entetes), timeout=attente) as r: d = json.loads(r.read(20 << 20)); break
         except urllib.error.HTTPError as e:
             if e.code in (400, 422) and "temperature" in corps: del corps["temperature"], corps["max_tokens"]; continue      # certains modèles d'OpenAI refusent l'un ou l'autre
             if e.code in (429, 503) and tour < 3 and attente >= 600: time.sleep(min(int(x) if (x := e.headers.get("Retry-After") or "").isdigit() else 5 * 2 ** tour, 60)); continue

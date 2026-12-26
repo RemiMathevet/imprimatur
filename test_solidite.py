@@ -132,6 +132,14 @@ def droits():
             elif not refuse(r) or tout(con) != avant or fichiers(d) != ranges: fautes.append(ici + (", devait être refusé" if not refuse(r) else ", refusé mais quelque chose a changé")); remettre()
     assert not fautes, "\n".join(fautes)
 
+    # un GET qui porte le corps d'un formulaire ne passe pour une lecture nulle part : refusé avant tout, rien ne change (un relecteur écrivait ainsi dans le texte)
+    lectures = 0
+    for m, u, f, *_ in CAS:
+        if m == "POST" and f and (callable(f) or not any(isinstance(x, tuple) for x in f.values())):      # un fichier déjà lu plus haut ne se renvoie pas : les formulaires fabriqués à la demande suffisent
+            for q in "idra":
+                r = C[q].k.get(u.split("?")[0], data=f() if callable(f) else f, headers={"Accept": "text/html"}); lectures += 1; assert r.status_code == 400 and tout(con) == avant and fichiers(d) == ranges, (q, u, r.status_code)
+    assert lectures > 200 and A.champ.__code__.co_names.count("method") == 1      # et champ() ne lit qu'un POST
+
     # avec un rôle ici, viser les objets d'un autre manuscrit ne donne rien et n'y change rien
     w = lambda t, plus="": v(f"SELECT max(id) FROM {t} WHERE projet=2{plus}"); pa2 = v("SELECT partie FROM versions v JOIN parties p ON p.id=v.partie WHERE p.projet=2"); r2 = v("SELECT id FROM relectures WHERE partie=? AND rendue IS NOT NULL", pa2); a2 = v("SELECT id FROM relectures WHERE partie=? AND rendue IS NULL", pa2)
     c2, b2 = (v("SELECT id FROM commentaires WHERE relecture=?", x) for x in (r2, a2)); g2 = v("SELECT r.id FROM regles r JOIN guides g ON g.id=r.guide WHERE g.projet=2")
@@ -159,7 +167,7 @@ def droits():
     # accès retiré, compte fermé : la session ouverte ne sert plus à rien
     C["d"].poster("/p/1/proprietes", acte="retirer", membre=M["alex"]); assert C["r"].lire("/p/1").status_code == 404 and valeur(con, "SELECT nom FROM membres WHERE id=?", M["alex"]) == "Dr Alex Témoin"
     con.execute("UPDATE comptes SET actif=0 WHERE cle='camille'"); con.commit(); assert C["i"].lire("/p/1").location.startswith("/connexion") and C["i"].poster("/p/1/tache", texte="x").status_code == 401
-    return f"{len(CAS)} gestes × {len(C)} personnes"
+    return f"{len(CAS)} gestes × {len(C)} personnes, {lectures} lectures portant un formulaire refusées"
 
 
 # ---------- concurrence

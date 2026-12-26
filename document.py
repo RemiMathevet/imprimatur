@@ -2,11 +2,25 @@
 
 Dans le HTML : §SECTION§ (paragraphe seul) finit les pages liminaires, sans numéro ; la suite commence page 1, sur un recto (guide de Besançon).
 §P:nom§ (seul dans sa case) devient le numéro de la page où se trouve <a name="nom">, sous forme de champ que Word sait mettre à jour."""
-import io, re, subprocess, tempfile, threading, zipfile
+import contextlib, io, re, subprocess, tempfile, threading, zipfile
 from pathlib import Path
 
 PLACES = threading.BoundedSemaphore(2)       # deux conversions à la fois au plus
-PDF = 'pdf:writer_pdf_Export:{"ReduceImageResolution":{"type":"boolean","value":"false"},"UseLosslessCompression":{"type":"boolean","value":"true"},"IsSkipEmptyPages":{"type":"boolean","value":"false"},"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}'
+
+
+class Occupe(Exception): pass
+
+
+@contextlib.contextmanager
+def place(attente=90):
+    """Une des deux places, ou Occupe : sans borne, des exports demandés en rafale garderaient tous les fils du serveur."""
+    if not PLACES.acquire(timeout=attente): raise Occupe
+    try: yield
+    finally: PLACES.release()
+
+
+# InitialView 1 : le PDF s'ouvre avec ses signets, l'arbre des titres, dans le volet de gauche
+PDF = 'pdf:writer_pdf_Export:{"ReduceImageResolution":{"type":"boolean","value":"false"},"UseLosslessCompression":{"type":"boolean","value":"true"},"IsSkipEmptyPages":{"type":"boolean","value":"false"},"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"},"InitialView":{"type":"long","value":"1"}}'
 
 
 def soffice(d, source, filtre, *plus):       # profil à part : sinon une fenêtre LibreOffice ouverte bloque la conversion
@@ -47,7 +61,7 @@ def convertir(html, fmt, premiere=None, chiffres="arabic", section="§SECTION§"
     html = re.sub(r' class="(titre|image|legende)[^"]*"', ' align="center"', html).replace(' class="cite"', "")      # LibreOffice ignore les classes, et une classe sur <sup> lui fait perdre l'exposant
     html = re.sub(r"<(/?)strong>", r"<\1b>", re.sub(r"<(/?)em>", r"<\1i>", html))      # en styles, LibreOffice n'en garde qu'un des deux : le gras italique devenait gras
     html = html.replace("<table>", '<table border="1" cellspacing="0" cellpadding="4" width="100%">')
-    with PLACES, tempfile.TemporaryDirectory() as d:
+    with place(), tempfile.TemporaryDirectory() as d:
         f = Path(d) / "m.docx"; (Path(d) / "m.html").write_text(html, encoding="utf-8"); soffice(d, "m.html", "docx", "--infilter=HTML (StarWriter)"); modifier(f, lambda x: sections(x, section))
         if "§P:" in html:
             brut = f.read_bytes(); modifier(f, lambda x: champs(x, {})); soffice(d, "m.docx", PDF)               # premier passage : où tombe chaque ancre

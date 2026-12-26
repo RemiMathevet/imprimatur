@@ -5,7 +5,7 @@ from pathlib import Path
 
 TABLEAUX = ("csv", "tsv", "xlsx", "json")
 IMAGES = ("png", "jpg", "jpeg"); VUES = IMAGES + ("tif", "tiff", "dcm", "svs", "ndpi", "mrxs")      # ce qui se dépose, ce qu'Ocularium sait ouvrir
-LU_MAX, EMPREINTE_MAX, FICHIERS_MAX, LIGNES_MAX = 40 << 20, 1 << 30, 100_000, 1_000_000      # au-delà de 1 Go, seules la taille et la date font foi
+LU_MAX, EMPREINTE_MAX, FICHIERS_MAX, LIGNES_MAX, CASES_MAX = 40 << 20, 1 << 30, 100_000, 1_000_000, 2_000_000      # au-delà de 1 Go, seules la taille et la date font foi
 COLONNES = re.compile(r"(nom|noms|prenoms?|(nom|prenom|name) (de |du |d |of )?(la |the )?(patiente?|mere|pere|naissance|famille|usage|usuel|jeune fille|enfant)|patient name|(first|last|sur|full|family|given|maiden) ?names?|identite|"
                       r"(date (de )?)?naissance|ne ?e? le|ddn|dob|date of birth|birth ?dates?|ipp|nip|nda|iep|nir|insee?|(numero|num|no|n) (de |d )?(securite sociale|secu|dossier|sejour|examen|cas|cr|compte rendu|prelevement)|securite sociale|"
                       r"case (number|no|id)|accession( number| no)?|mrn|medical record number|adresse|address|code postal|e ?mail|mail|courriel|telephone|tel|portable|phone)")
@@ -18,6 +18,15 @@ class Refus(Exception): pass
 def simple(s): return re.sub(r"[^a-z0-9]+", " ", unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode().lower()).strip()
 def ext(nom): return Path(nom).suffix.lower().lstrip(".")
 def case(v): return "" if v is None else str(int(v)) if isinstance(v, float) and v.is_integer() else v.isoformat() if hasattr(v, "isoformat") else str(v)
+
+
+def bornees(L, large=None):
+    """Les lignes, tant que le tableau tient : quelques ko de lignes inégales, complétées à la plus longue, feraient des Go."""
+    n = 0
+    for l in L:
+        n += large or len(l)
+        if n > CASES_MAX: raise Refus("Tableau de plus de deux millions de cases : note-le sans le lire.")
+        yield l
 
 
 def _cles(x):
@@ -35,13 +44,13 @@ def lire(octets, nom):
             import openpyxl
             with zipfile.ZipFile(io.BytesIO(octets)) as z:
                 if sum(i.file_size for i in z.infolist()) > 300 << 20: raise Refus("Classeur trop gros une fois ouvert.")
-            F = {f.title: [[case(v) for v in L] for L in f.iter_rows(values_only=True, max_row=LIGNES_MAX)] for f in openpyxl.load_workbook(io.BytesIO(octets), read_only=True, data_only=True).worksheets}
+            F = {f.title: [[case(v) for v in L] for L in bornees(f.iter_rows(values_only=True, max_row=LIGNES_MAX))] for f in openpyxl.load_workbook(io.BytesIO(octets), read_only=True, data_only=True).worksheets}
         else:
             try: t = octets.decode("utf-8-sig")
             except UnicodeDecodeError: t = octets.decode("cp1252")
             if e == "json":
                 x = json.loads(t)
-                if isinstance(x, list) and x and all(isinstance(y, dict) for y in x): C = list(dict.fromkeys(k for y in x for k in y)); return {"": (C, [[case(y.get(k)) if not isinstance(y.get(k), (dict, list)) else json.dumps(y[k], ensure_ascii=False) for k in C] for y in x])}
+                if isinstance(x, list) and x and all(isinstance(y, dict) for y in x): C = list(dict.fromkeys(k for y in x for k in y)); list(bornees(x, len(C))); return {"": (C, [[case(y.get(k)) if not isinstance(y.get(k), (dict, list)) else json.dumps(y[k], ensure_ascii=False) for k in C] for y in x])}
                 return {"": (list(dict.fromkeys(_cles(x))), [])}
             sep = "\t" if e == "tsv" else max(";,\t|", key=t.split("\n", 1)[0].count); F = {"": [L for _, L in zip(range(LIGNES_MAX), csv.reader(io.StringIO(t, newline=""), delimiter=sep))]}
     except Refus: raise
@@ -49,7 +58,7 @@ def lire(octets, nom):
     out = {}
     for f, L in F.items():
         L = [l for l in L if any(l)]
-        if L: n = max(map(len, L)); out[f] = ([c or f"colonne {i + 1}" for i, c in enumerate(L[0] + [""] * (n - len(L[0])))], [l + [""] * (n - len(l)) for l in L[1:]])
+        if L: n = max(map(len, L)); list(bornees(L, n)); out[f] = ([c or f"colonne {i + 1}" for i, c in enumerate(L[0] + [""] * (n - len(L[0])))], [l + [""] * (n - len(l)) for l in L[1:]])
     if not out: raise Refus("Fichier vide.")
     return out
 
@@ -75,7 +84,7 @@ def image(octets):
     """Une image déposée s'ouvre vraiment ; ce qu'elle montre, seule la personne peut le vérifier."""
     from PIL import Image
     try:
-        with Image.open(io.BytesIO(octets)) as im: genre = im.format; im.verify()
+        with Image.open(io.BytesIO(octets), formats=("PNG", "JPEG")) as im: genre = im.format; im.verify()
     except Exception: genre = None
     if genre not in ("PNG", "JPEG"): raise Refus("Image illisible : il faut un PNG ou un JPEG.")
 
@@ -102,9 +111,14 @@ class SansDetour(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k): return None      # une redirection mènerait hors de l'adresse déclarée
 
 
-def telecharger(url):
+def ouvreur(direct=False):
+    """Aucune redirection suivie. direct : sans le proxy que l'environnement donnerait (http_proxy) ; ce qui est jugé interne ne passe par personne."""
+    return urllib.request.build_opener(SansDetour, *([urllib.request.ProxyHandler({})] if direct else []))
+
+
+def telecharger(url, direct=False):
     try:
-        with urllib.request.build_opener(SansDetour).open(urllib.request.Request(url, headers={"User-Agent": "imprimatur/0.1"}), timeout=30) as r: o = r.read(LU_MAX + 1)
+        with ouvreur(direct).open(urllib.request.Request(url, headers={"User-Agent": "imprimatur/0.1"}), timeout=30) as r: o = r.read(LU_MAX + 1)
     except Exception as x: raise Refus(f"L'adresse ne répond pas ({getattr(x, 'code', '') or type(x).__name__}).")
     if len(o) > LU_MAX: raise Refus("Fichier de plus de 40 Mo : note-le sans le lire.")
     return o

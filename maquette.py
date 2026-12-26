@@ -92,6 +92,7 @@ def dessin(graine):
 
 def semer(con, fin=False):
     """Efface les seuls projets de démonstration, puis recrée la thèse fictive (projet 1) ; fin=True : tout est validé, prêt pour le permis."""
+    if con.execute("SELECT 1 FROM projets WHERE id=1 AND demo=0").fetchone(): raise SystemExit("Le manuscrit n° 1 de cette base est un vrai manuscrit : la thèse fictive s'y écrirait par-dessus. Rien n'est fait.")
     with con:
         # le guide déjà lu et ses règles restent : les relire prend une minute de modèle
         for (pid,) in con.execute("SELECT id FROM projets WHERE demo=1").fetchall():
@@ -161,6 +162,7 @@ def semer(con, fin=False):
 def dossiers(con, racines):
     """Démonstration publique : chaque dossier d'images du serveur devient un jeu de la thèse, donné par son chemin."""
     for d in sorted(d for r in racines for d in Path(r).iterdir() if d.is_dir()):
+        if con.execute("SELECT 1 FROM donnees WHERE projet=1 AND origine='chemin' AND lieu=?", (str(d),)).fetchone(): continue      # déjà déclaré à un démarrage précédent
         taille, *_ = donnees.mesurer(d); q = datetime.now().isoformat(timespec="seconds"); c = d / "credits.txt"
         con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,licence,taille,quand,vu,etat) VALUES(1,?,'brute','chemin',?,?,?,?,?,'lu')", (f"{d.name.replace('_', ' ')} : images publiques", str(d), ", ".join(dict.fromkeys(re.findall(r"CC0|CC BY[A-Z-]* \d\.\d", c.read_text()))) if c.is_file() else None, taille, q, q))
     con.commit()

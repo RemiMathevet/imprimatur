@@ -84,6 +84,10 @@ page = lambda *X: A.zotero_lire({"type": "groups", "id": "1"}, lambda u: (list(X
 b = A.zotero_fusion(con, 1, page(z("AAAAAAAA", "10.5858/arpa.2015-0225-CC", "Amsterdam"), z("BBBBBBBB", "", "Un article neuf"), {"key": "N", "data": {"itemType": "note"}, "csljson": {"title": "note"}}))
 assert (b["ajoutées"], b["mises à jour"]) == (1, 1) and un("SELECT zkey FROM refs WHERE cle='khong2016'") == "AAAAAAAA" and un("SELECT count(*) FROM refs") == total + 1
 b = A.zotero_fusion(con, 1, page(z("AAAAAAAA", "10.5858/arpa.2015-0225-CC", "Amsterdam"))); assert (b["inchangées"], b["absentes de Zotero"]) == (1, 1) and un("SELECT count(*) FROM refs") == total + 1
+# deux articles de même titre et de même année, aux DOI différents, ne s'échangent pas : le DOI d'abord, parmi toutes
+for k_, doi_ in (("reply1", "10.1/un"), ("reply2", "10.1/deux")): con.execute("INSERT INTO refs(projet,cle,csl) VALUES(1,?,?)", (k_, json.dumps({k__: v for k__, v in z("x", doi_, "Reply")["csljson"].items() if k__ != "id"})))
+con.commit(); A.zotero_fusion(con, 1, page(z("AAAAAAAA", "10.5858/arpa.2015-0225-CC", "Amsterdam"), z("RRRRRRR2", "10.1/deux", "Reply"), z("RRRRRRR1", "10.1/un", "Reply")))
+assert [un("SELECT zkey FROM refs WHERE cle=?", k_) for k_ in ("reply1", "reply2")] == ["RRRRRRR1", "RRRRRRR2"] and "10.1/un" in un("SELECT csl FROM refs WHERE cle='reply1'"); con.execute("DELETE FROM refs WHERE cle LIKE 'reply%'"); con.commit()
 con.execute("UPDATE projets SET zotero=?", (json.dumps({"type": "groups", "id": "1", "cle": "CLESECRETE", "bilan": {}}),)); con.commit(); assert b"CLESECRETE" not in I.lire("/p/1/references").data
 
 # guide lu par l'IA : citation absente du guide ou valeur absente de la citation = écartée ; les jours sont calculés ici, pas par le modèle
@@ -164,7 +168,7 @@ bonc = code(OTP); r = entrer(k, "chef", "chef", bonc); assert r.status_code == 3
 k.post("/deconnexion", headers={"Origin": "http://localhost"}); assert k.get("/").status_code == 401 and entrer(k, "chef", "chef").status_code == 303      # même appareil : pas de code
 assert entrer(A.app.test_client(), "sanscode", "sanscode", ip="2").status_code == entrer(A.app.test_client(), "simple", "simple", code(OTP), ip="2").status_code == 401
 z = A.app.test_client(); assert [entrer(z, "camille", "non", ip="3").status_code for _ in range(6)] == [401] * 5 + [429] and entrer(z, "camille", "camille", code(OTP), ip="3").status_code == 429
-for mauvais in ("//ailleurs", "https://ailleurs", "/\\ailleurs"): assert porte.Porte and k.post("/connexion", data=dict(identifiant="chef", mdp="chef", suite=mauvais), headers={"Origin": "http://localhost", "CF-Connecting-IP": "4"}).location == "/"
+for mauvais in ("//ailleurs", "https://ailleurs", "/\\ailleurs", "/\t/ailleurs", "/ /ailleurs", "/\n/ailleurs"): assert porte.Porte and k.post("/connexion", data=dict(identifiant="chef", mdp="chef", suite=mauvais), headers={"Origin": "http://localhost", "CF-Connecting-IP": "4"}).location == "/"
 # compte créé par lien : usage unique, codes de secours, coupure immédiate ; compte partagé en lecture seule
 lien = lambda h: re.search(r"/invitation/[\w-]+", h)[0]; chemin = lien(I.poster("/comptes", acte="creer", nom="Zoé Essai", genre="personnel").get_data(as_text=True)); n = A.app.test_client(); h = n.get(chemin).get_data(as_text=True); sec = re.search(r"secret=(\w+)", h)[1]
 act = lambda k, u, **f: k.post(u, data=f, headers={"Origin": "http://localhost", "CF-Connecting-IP": "5"}); mdp = "phrase assez longue"
@@ -291,7 +295,7 @@ I.poster("/p/1/retour", **{"acte": "reprendre", "retour": re.search(r'name="reto
 # lien de lecture : une page, un manuscrit, jusqu'à sa date ; coupé, il ferme aussitôt
 maquette.semer(con); A.app.config.update(OCULARIUM="http://ocu", LIAISON="k" * 64); lien = lambda **f: re.search(r'value="(http[^"]+/lire/([\w-]+))"', D.poster("/p/1/proprietes", acte="lien", nom="Pr Jury", jours="15", **f).get_data(as_text=True))[2]; j1, j2 = lien(), lien(lames="1"); assert un("SELECT count(*) FROM liens WHERE sha IN (?,?)", j1, j2) == 0 and R.lire("/p/1/proprietes").status_code == 403
 def invite(j): k = A.app.test_client(); k.lire = lambda u: k.get(u, headers={"Accept": "text/html"}); assert k.lire("/lire/" + j).location == "/lire"; return k
-K = invite(j1); h = K.lire("/lire").get_data(as_text=True); assert "Pr Jury" in h and "infiltration" in h and "<nav>" not in h and "Fichier" not in h and "Commentaire" not in h and "/figure/deroule" in h and K.lire("/p/1/figure/deroule").status_code == 200 and K.lire("/p/1/export.html").status_code == 200
+K = invite(j1); h = K.lire("/lire").get_data(as_text=True); assert "Pr Jury" in h and "infiltration" in h and "<nav" not in h and "Fichier" not in h and "Commentaire" not in h and "/figure/deroule" in h and K.lire("/p/1/figure/deroule").status_code == 200 and K.lire("/p/1/export.html").status_code == 200
 assert all(K.lire(u).location == "/lire" for u in ("/", "/p/1", "/p/1/donnees", "/p/1/mails", "/comptes", "/nouveautes", f"/p/1/partie/{P['Discussion']}")) and K.lire("/p/1/export.zip").status_code == 403 and K.lire(f"/p/{pid}/export.html").status_code == 404 and K.post("/p/1/tache", data={"texte": "x"}, headers={"Origin": "http://localhost"}).status_code == 403 and A.app.test_client().get("/lire/faux").status_code == 404
 ids_ = [i for i, in con.execute("SELECT id FROM liens ORDER BY id")]; con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,copie,quand,etat) VALUES(1,'Vue','brute','fichier','v.png','v.png','x','x')"); con.commit()
 with A.app.test_request_context(): nb = [len(x["donnees"]) for i in ids_ for x in liee(f"lien:{i}").json["projets"]]
@@ -344,9 +348,21 @@ assert I.poster("/p/1/stats", critere="Autre chose").status_code == 302 and "apr
 photo_.backup(con); con.commit()
 
 # Paramètres : l'affichage tient dans un cookie, chacun règle le sien ; seul l'administrateur voit le serveur
+# titres d'une partie : le plan y mène, depuis la partie et depuis le manuscrit
+assert A.plan("Avant.\n\n## Un *titre* [@a2020]\n\ntexte\n### Sous ##\n\n#### Sous-sous\n\n# Trop haut\n\n####### rien\n\n##Collé\n\n## <b>x</b> & y") == [(0, "Un titre", 1), (1, "Sous", 2), (2, "Sous-sous", 3), (0, "Trop haut", 4), (0, "<b>x</b> & y", 7)]
+mm_ = P["Matériel et méthodes"]; h = vu(X, f"/p/1/partie/{mm_}"); assert "Plan de la partie" in h and re.search(r'<li class="r0"><a href="#p\d+">Lecture</a>', h) and "Plan de la partie" not in vu(X, f"/p/1/partie/{P['Introduction']}")
+h = vu(X, "/p/1"); assert "Plan détaillé" in h and re.search(rf'<li class="r1"><a href="/p/1/partie/{mm_}#p\d+">Statistiques</a>', h)
+assert 'data-niveau' in vu(X, f"/p/1/partie/{mm_}/ecrire") or X.lire(f"/p/1/partie/{mm_}/ecrire").status_code == 403
 tete = lambda k, u="/": vu(k, u).split(">")[1]; assert "data-" not in tete(X); assert X.poster("/parametres", theme="terminal", de="/p/1/stats").location == "/parametres?de=/p/1/stats" and 'data-theme="terminal"' in tete(X, "/p/1") and "data-" not in tete(C)
 X.poster("/parametres", taille="grande"); assert 'data-theme="terminal" data-taille="grande"' in tete(X) and "data-largeur" not in tete(X); assert X.poster("/parametres", theme="<x>").status_code == X.poster("/parametres").status_code == 400 and 'data-theme="terminal"' in tete(X); X.poster("/parametres", theme="auto", taille="normale"); assert "data-" not in tete(X)
-for faux in ('"><script>.grande', "lumi", "....", ""): assert "<script>" not in A.app.test_client().get("/connexion", headers={"Cookie": f"affichage={faux}"}).get_data(as_text=True)
+# depuis le menu du bandeau, on reste sur sa page ; un retour qui n'est pas un chemin d'ici est ignoré ; l'ancien « contraste » d'un cookie retombe sur l'appareil
+assert X.poster("/parametres", theme="malvoyant", ici="/p/1/stats").location == "/p/1/stats" and 'data-theme="malvoyant"' in tete(X, "/p/1")
+for faux in ("//ailleurs.exemple", "https://ailleurs.exemple", "/\t/ailleurs.exemple", "/\\ailleurs.exemple", "/p/1?x=//y"): assert X.poster("/parametres", theme="auto", ici=faux).location == "/parametres", faux
+with A.app.test_request_context(headers={"Cookie": "affichage=contraste.grande"}): assert A.affichage() == {"theme": "auto", "taille": "grande", "largeur": "normale"}
+h = vu(X, "/parametres"); assert h.index("Malvoyant, fond noir") < h.index("Pour le plaisir") < h.index("Synthwave") and all(f'value="{k}"' in h for k in A.AFFICHAGE["theme"]) and set(A.FANTAISIE) < set(A.AFFICHAGE["theme"])
+def seuil_(v): k = A.app.test_client(); k.set_cookie("affichage", v); return k.get("/connexion").get_data(as_text=True)      # le client d'essai jette un en-tête Cookie posé à la main : passer par son bocal
+assert '<html lang="fr" data-theme="sombre" data-taille="grande">' in seuil_("sombre.grande") and "/static/style.css" in seuil_("")      # témoin : le cookie est bien lu par la page de connexion
+for faux in ('"><script>.grande', "lumi", "....", ""): assert "<script>" not in seuil_(faux) and '<html lang="fr"' + (' data-taille="grande"' if "grande" in faux else "") + ">" in seuil_(faux), faux
 with A.app.test_request_context(headers={"Cookie": "affichage=x.grande.large.y"}): assert A.affichage() == {"theme": "auto", "taille": "grande", "largeur": "large"}
 for faux in ("//ailleurs.exemple", "https://ailleurs.exemple", "/p/1?x=//y", "javascript:x"): assert X.poster("/parametres", theme="auto", de=faux).location == "/parametres" and "Revenir au manuscrit" not in vu(X, "/parametres?de=" + faux)
 assert I.lire("/comptes").location == "/parametres#comptes" and I.lire("/destinations").location == "/parametres#dossiers" and "Zoé Essai" in vu(I, "/parametres") and "/invitation/" not in vu(I, "/parametres")
@@ -358,8 +374,8 @@ css = "".join((A.Path(A.__file__).with_name("static") / f).read_text() for f in 
 def clarte(c): c = c[1:] if len(c) == 7 else "".join(x * 2 for x in c[1:]); L_ = [int(c[i:i + 2], 16) / 255 for i in (0, 2, 4)]; return sum(p_ * (x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4) for p_, x in zip((.2126, .7152, .0722), L_))
 contraste = lambda a, b: (max(clarte(a), clarte(b)) + .05) / (min(clarte(a), clarte(b)) + .05); assert bloc_(":root:not([data-theme])") == bloc_("[data-theme=sombre]")
 for t_ in list(A.AFFICHAGE["theme"])[1:]:
-    V_ = bloc_(f"[data-theme={t_}]"); bandeau = [("surbande", "bande")] if "surbande" in V_ else [("texte", "bande"), ("lien", "bande")]; assert len(V_) - ("surbande" in V_) == 16, (t_, len(V_))
-    paires = [(a, b) for a in ("texte", "doux", "ok", "ko", "att", "lien") for b in ("fond", "carte")] + [("texte", "ins"), ("texte", "del"), ("texte", "neuf"), ("sur", "plein")] + bandeau; bas_ = [(t_, a, b, round(contraste(V_[a], V_[b]), 1)) for a, b in paires if contraste(V_[a], V_[b]) < 4.5]; assert not bas_, bas_
+    V_ = bloc_(f"[data-theme={t_}]"); bandeau = [("surbande", "bande")]; assert len(V_) == 17, (t_, len(V_))      # seize couleurs et celle du texte du bandeau : « :root » en donne une à tous, autant la dire
+    paires = [(a, b) for a in ("texte", "doux", "ok", "ko", "att", "lien") for b in ("fond", "carte")] + [("texte", "ins"), ("texte", "del"), ("texte", "neuf"), ("sur", "plein")] + bandeau; bas_ = [(t_, a, b, round(contraste(V_[a], V_[b]), 1)) for a, b in paires if contraste(V_[a], V_[b]) < (7 if t_.startswith("malvoyant") else 4.5)]; assert not bas_, bas_      # malvoyant : 7 pour 1
 r = X.lire("/static/polices/dm-sans-latin.woff2"); assert r.status_code == 200 and "max-age" in r.headers["Cache-Control"] and "no-store" in X.lire("/static/style.css").headers["Cache-Control"] and "http" not in css.replace("https://github", "")
 
 # l'article cité soutient-il la phrase ? Découpe en phrases, garde-fous du code, pannes, reprise, avis d'une personne
@@ -431,6 +447,44 @@ except ia.Panne: assert len(recu) == 1
 secret.write_text("{abîmé"); assert A.modele_ia() is None and I.lire("/parametres").status_code == I.lire("/p/1/ia").status_code == 200 and I.poster("/parametres/ia", acte="retirer").status_code == 302 and not secret.exists() and "Aucun modèle" in I.lire("/parametres").get_data(as_text=True)
 ia.dehors = vrai_dehors; srv_.shutdown(); srv_2.shutdown(); A.lire_json, A.time.sleep = lire_json, dors
 
+# ---------- audit du 26 décembre : chaque correctif garde son témoin
+import document, donnees, os, shutil, urllib.request
+# un lien ou un billet ne reste pas dans le journal d'accès ; un titre de tableau fait de blancs ne coûte rien ; un tableau troué ne remplit pas la mémoire
+assert A.masquer("GET /lire/Zk3v_Q8-x HTTP/1.1") == "GET /lire/… HTTP/1.1" and A.masquer("/invitation/ab.c?x=1") == "/invitation/…?x=1" and A.masquer("/sortie?billet=a.b-c&z=1") == "/sortie?billet=…&z=1" and A.masquer("/p/1/partie/3") == "/p/1/partie/3"
+t0 = time.time(); A.OBJET.search("Table:" + " " * 20000); A.mots("a " * 4000, "b " * 4000); assert time.time() - t0 < 5, "une expression lente est revenue"
+try: [*donnees.bornees([[""]] * 3, large=donnees.CASES_MAX)]; raise SystemExit("tableau sans borne")
+except donnees.Refus: pass
+# une clé de compte n'est jamais celle d'un compte du hub ; un compte d'ici, coupé, ne retombe pas sur son homonyme du hub
+I.poster("/comptes", acte="creer", nom="Chef", genre="personnel"); assert un("SELECT cle FROM comptes WHERE nom='Chef'") == "chef-2" and A.chercher("chef")
+con.execute("INSERT INTO comptes(cle,nom,actif) VALUES('chef','Homonyme',0)"); con.commit(); assert A.chercher("chef") is None; con.execute("DELETE FROM comptes WHERE nom IN ('Homonyme','Chef')"); con.commit(); assert A.chercher("chef")
+# un lien d'activation redonné à quelqu'un qui a déjà son compte ne lui ferme rien
+kc_ = client("camille"); con.execute("INSERT INTO membres(projet,nom,role,compte) VALUES(1,'Camille bis','relecteur','camille')"); con.commit(); assert kc_.lire("/p/1").status_code == 200
+I.poster("/comptes", acte="lien", id=un("SELECT id FROM comptes WHERE cle='camille'")); assert un("SELECT lien FROM comptes WHERE cle='camille'") and kc_.lire("/p/1").status_code == 200 and kc_.lire("/").status_code == 200
+con.execute("DELETE FROM membres WHERE nom='Camille bis'"); con.execute("UPDATE comptes SET lien=NULL, lien_fin=NULL, attente=NULL WHERE cle='camille'"); con.commit()
+# le brouillon du navigateur porte le compte, et ne s'efface qu'après un vrai enregistrement ; l'enregistrement se dit
+pa_ = P["Discussion"]; n_v = un("SELECT max(n) FROM versions WHERE partie=?", pa_); t_v = un("SELECT texte FROM versions WHERE partie=? AND n=?", pa_, n_v); assert f'data-cle="chef-1-{pa_}"' in vu(I, f"/p/1/partie/{pa_}/ecrire") and "data-enregistre" not in vu(I, f"/p/1/partie/{pa_}?enregistre=1")
+r_ = I.poster(f"/p/1/partie/{pa_}/ecrire", base=n_v, texte=t_v + "\n\nUne phrase de plus."); assert r_.status_code == 302, r_.status_code; h_ = vu(I, r_.location); assert f'data-enregistre="chef-1-{pa_}"' in h_ and f"Version {n_v + 1} enregistrée." in h_ and "data-enregistre" not in vu(I, r_.location)
+# l'accueil montre l'échéance d'une thèse
+assert "Prochaine échéance" in vu(I, "/")
+# une case du manifeste n'est jamais une formule ; ce qui est interne ne passe pas par le proxy de l'environnement
+m_ = A.manifeste([dict(id=1, nom="=1+1", origine="nominatif", lieu="x", quand="q", taille=None, sha=None, nature="brute", licence="+2", issu=None, script="@SUM(A1)")], {}).split("\n")[1].split("\t"); assert m_[0] == "'=1+1" and m_[6] == "'+2" and m_[8] == "'@SUM(A1)"
+os.environ["http_proxy"] = "http://127.0.0.1:9"; pr_ = lambda o: [h for h in o.handlers if isinstance(h, urllib.request.ProxyHandler)]; assert pr_(donnees.ouvreur()) and not pr_(donnees.ouvreur(True)) and A.du_reseau("http://127.0.0.1:1/x") and not A.du_reseau("http://8.8.8.8/x"); del os.environ["http_proxy"]
+# une troisième conversion attend, puis rend la main avec un message
+document.PLACES.acquire(); document.PLACES.acquire()
+try:
+    with document.place(.05): raise SystemExit("une troisième conversion est passée")
+except document.Occupe: assert A.occupe(None)[1] == 503
+finally: document.PLACES.release(); document.PLACES.release()
+# des références mal formées dans un zip : laissées de côté, et dites
+zb_ = io.BytesIO()
+with zipfile.ZipFile(zb_, "w") as z_: z_.writestr("manuscrit.md", "# Titre\n\n## Introduction\n\nUn texte [@a2020].\n"); z_.writestr("references.json", json.dumps([{"id": "a2020", "title": "Bon", "author": [{"family": "A"}], "issued": {"date-parts": [[2020]]}}, {"id": "b", "title": "T", "author": "Main B"}, {"id": "c", "title": "T", "DOI": 12}, {"id": "e", "title": "T", "issued": {"date-parts": [2021]}}, "pas une fiche", {"title": "sans clé"}]))
+doc_ = importer.lire_zip(zb_.getvalue(), A.cle_libre, saine=A.ref_saine); assert [k for k, _ in doc_["refs"]] == ["a2020"] and any("5 références mal formées" in a for a in doc_["alertes"]), (doc_["refs"], doc_["alertes"])
+# le texte d'un PDF est borné
+if shutil.which("pdftotext"):
+    pdf_ = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length 48>>stream\nBT /F1 12 Tf 20 200 Td (Bonjour le guide) Tj ET\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
+    assert "Bonjour le guide" in ia.texte_pdf(pdf_) and ia.texte_pdf(pdf_, 7) == "Bonjour"
+    try: ia.texte_pdf(b"%PDF-1.4 rien"); raise SystemExit("un PDF illisible passe")
+    except subprocess.CalledProcessError: pass
 dd = d / "demo"; (dd / "visites").mkdir(parents=True); m = A.ouvrir(dd / "demo.db"); maquette.semer(m); maquette.guide(m); m.close(); A.app.config.update(DB=str(dd / "demo.db"), VISITES=str(dd / "visites"), MAGOS=None); A.app.config["PORTE"].echecs.clear()
 z = A.app.test_client(); assert entrer(z, "soffoet", "soffoet").status_code == 303 and z.get("/").status_code == 200 and entrer(A.app.test_client(), "chef", "chef", code(OTP, 1)).status_code == 401
 V, W = client("soffoet"), client("soffoet"); V.lire("/"); W.lire("/"); V.poster("/p/1/proprietes", acte="titre", titre="Titre de V", langue="fr"); assert b"Titre de V" in V.lire("/").data and b"Titre de V" not in W.lire("/").data and len(list((dd / "visites").iterdir())) == 3

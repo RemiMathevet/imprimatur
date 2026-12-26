@@ -199,7 +199,9 @@ def decalage(x, y=None):
     """Décalage de Hodges-Lehmann et son intervalle à 95 % : entre deux groupes, ou entre deux mesures (x : les différences)."""
     x = np.asarray(x, float)
     if y is None:
-        x = x[x != 0]; n = len(x); i, j = np.triu_indices(n); d = np.sort((x[i] + x[j]) / 2); exact = n < 50 and not liens_(abs(x)); s = math.sqrt(n * (n + 1) * (2 * n + 1) / 24 - liens_(x) / 48); r = rang_exact(n) if exact else None
+        x = x[x != 0]; n = len(x)
+        if n * (n + 1) / 2 > 25_000_000: raise Refus("Trop de cas pour l’intervalle de ce test : prends le test de Student apparié.")      # une moyenne par paire de différences
+        i, j = np.triu_indices(n); d = np.sort((x[i] + x[j]) / 2); exact = n < 50 and not liens_(abs(x)); s = math.sqrt(n * (n + 1) * (2 * n + 1) / 24 - liens_(abs(x)) / 48); r = rang_exact(n) if exact else None
     else:
         y = np.asarray(y, float); n, m = len(x), len(y); N = n + m
         if n * m > 25_000_000: raise Refus("Trop de cas pour l’intervalle de ce test : prends le test de Welch.")
@@ -406,7 +408,7 @@ def _accord(K, G, D, O, test, e, R):
         R["legende_figure"] = e("Graphique de Bland et Altman. Trait plein : différence moyenne ; tirets : limites d'agrément à 95 %.", "Bland-Altman plot. Solid line: mean difference; dashed lines: 95% limits of agreement."); return _bland(X, Y, m, lo, hi, a.nom, b.nom, k, e)
     A, B = a.mots(), b.mots(); H = sorted({*A, *B}, key=lambda x: (nombre(x) is None, nombre(x) or 0, x))
     if len(H) > 2 and O.get("ordre"):
-        voulu = [x.strip() for x in O["ordre"].split("<")]
+        voulu = [x.strip() for x in re.split(r"\s+<\s+", O["ordre"].strip())]      # « <5 < 5-10 < >10 » : seul un « < » entre deux espaces sépare
         if sorted(voulu) != sorted(H): raise Refus(f"Écris l’ordre avec exactement ces catégories, séparées par « < » : {', '.join(H)}.")
         H = voulu
     pond = test == "pondere"; t = croiser(A, B, H, H); k, s = kappa(t, pond); acc = int(np.trace(t))

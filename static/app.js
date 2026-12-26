@@ -6,25 +6,36 @@ document.addEventListener("keydown", e => e.key === "Escape" && document.querySe
 if ($("[data-recharge]")) setTimeout(() => location.reload(), 5000);
 document.addEventListener("click", e => { const b = e.target.closest("[data-propose]"); if (b) $(`[name="${b.dataset.propose}"]`).value = b.textContent; });
 document.addEventListener("click", e => { const c = e.target.closest("[data-copie]"); if (c) { c.select(); navigator.clipboard?.writeText(c.value).catch(() => {}); } });
+// un lien qui prépare un fichier : le menu se referme et la page dit, en haut, que le fichier arrive
+document.addEventListener("click", e => { const a = e.target.closest("a[data-patience]"); if (!a) return; a.closest(".menu")?.removeAttribute("open"); let p = $("#patience"); if (!p) { p = document.createElement("p"); p.id = "patience"; p.className = "alerte ok"; p.setAttribute("role", "status"); $("main").prepend(p); } p.textContent = a.dataset.patience; p.scrollIntoView({ block: "nearest" }); });
+// réglages rapides du bandeau : appliqués sans recharger, le menu reste ouvert pour le réglage suivant
+$(".vite")?.addEventListener("submit", e => { const b = e.submitter; if (!b) return; e.preventDefault(); fetch("/parametres", { method: "POST", body: new FormData(e.target, b) }).then(r => { if (!r.ok) return location.reload(); const H = document.documentElement; if (["auto", "normale"].includes(b.value)) delete H.dataset[b.name]; else H.dataset[b.name] = b.value; e.target.querySelectorAll(`[name=${b.name}]`).forEach(x => x.setAttribute("aria-pressed", x === b)); }); });
+$("nav [aria-current]")?.scrollIntoView({ block: "nearest", inline: "center" }); // le ruban des rubriques s'ouvre sur celle où l'on est
+document.addEventListener("click", e => { const b = e.target.closest("[data-copier]"); if (!b) return; const c = $(b.dataset.copier); c.select(); navigator.clipboard?.writeText(c.value).then(() => b.textContent = "Copié").catch(() => {}); });
+{ const K = ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight", "b", "a"]; let k = 0; // pour le plaisir : le code Konami fait tourner les trois habillages cachés
+  document.addEventListener("keydown", e => { k = e.key === K[k] ? k + 1 : +(e.key === K[0]); if (k < K.length) return; k = 0; const T = ["terminal", "win98", "synthwave"], f = new FormData(); f.set("theme", T[(T.indexOf(document.documentElement.dataset.theme) + 1) % 3]); fetch("/parametres", { method: "POST", body: f }).then(() => location.reload()); }); }
 document.addEventListener("submit", e => { const b = e.submitter, dit = e.target.dataset.patience; if (!b || !dit) return; const avant = b.textContent; setTimeout(() => b.textContent = dit); addEventListener("pagehide", () => b.textContent = avant, { once: true }); });
 const lu = $("[data-enregistre]"); if (lu) localStorage.removeItem("brouillon-" + lu.dataset.enregistre);
 
 // Bulle : ce que d'autres ont fait depuis la dernière visite. Demandé à l'ouverture, puis chaque minute.
 const bulle = $("#bulle");
 if (bulle) {
-  const vues = new Set(JSON.parse(sessionStorage.getItem("bulles") || "[]")), nom = document.title, bouton = $("[data-prevenir]", bulle); let N = [], connues = null;
+  // une annonce se montre une fois, sur une page : ensuite elle reste dans « À voir », sans rien recouvrir
+  const vues = new Set(JSON.parse(sessionStorage.getItem("bulles") || "[]")), nom = document.title, bouton = $("[data-prevenir]"), ranger = () => sessionStorage.setItem("bulles", JSON.stringify([...vues])); let N = [], connues = null;
+  addEventListener("pagehide", () => { if (!bulle.hidden) { N.forEach(x => vues.add(x.cle)); ranger(); } });
   const montrer = () => {
-    const L = N.filter(x => !vues.has(x.cle)), x = L[0]; bulle.hidden = !x; document.title = (L.length ? `(${L.length}) ` : "") + nom; if (!x) return;
+    N.forEach(x => new URL(x.lien, location).pathname === location.pathname && vues.add(x.cle)); // on y est déjà
+    const L = N.filter(x => !vues.has(x.cle)), x = L[0]; bulle.hidden = !x; document.title = (N.length ? `(${N.length}) ` : "") + nom; if (!x) return;
     $("b", bulle).textContent = x.dit; $("span", bulle).textContent = `« ${x.titre} », ${x.manuscrit}` + (L.length > 1 ? `, et ${L.length - 1} autre${L.length > 2 ? "s" : ""}` : ""); $("a", bulle).href = x.lien;
-    bouton.hidden = !("Notification" in window) || Notification.permission !== "default" || !matchMedia("(pointer:fine)").matches; // un téléphone n'accepte pas ces notifications d'une simple page
+    if (bouton) bouton.hidden = !("Notification" in window) || Notification.permission !== "default" || !matchMedia("(pointer:fine)").matches; // un téléphone n'accepte pas ces notifications d'une simple page
   };
   const demander = async () => {
     const r = await fetch("/nouveautes").catch(() => null); if (!r?.ok) return; N = await r.json(); montrer();
     if (connues && document.hidden && window.Notification?.permission === "granted") for (const x of N.filter(x => !connues.has(x.cle))) { try { const n = new Notification(x.dit, { body: `« ${x.titre} », ${x.manuscrit}`, tag: x.cle }); n.onclick = () => { window.focus(); location = x.lien; }; } catch {} }
     connues = new Set(N.map(x => x.cle));
   };
-  $("[data-plus-tard]", bulle).addEventListener("click", () => { N.forEach(x => vues.add(x.cle)); sessionStorage.setItem("bulles", JSON.stringify([...vues])); montrer(); });
-  bouton.addEventListener("click", async () => { await Notification.requestPermission(); montrer(); });
+  $("[data-plus-tard]", bulle).addEventListener("click", () => { N.forEach(x => vues.add(x.cle)); ranger(); montrer(); });
+  bouton?.addEventListener("click", async () => { await Notification.requestPermission(); montrer(); });
   demander(); setInterval(demander, 60000);
 }
 
@@ -112,4 +123,23 @@ if (ed) {
     }
   });
   $("[data-cite]").addEventListener("change", e => { if (e.target.value) mettre(`[@${e.target.value}]`); e.target.value = ""; });
+  // titres : le menu dit le style de la ligne où est le curseur et le change ; le plan est l'arbre des titres, il dit où l'on est et y mène
+  const niveau = $("[data-niveau]"), plan = $("#plan"), arbre = $("ul", plan), bplan = $("[data-plan]"), TITRE = /^ {0,3}(#{1,6})[ \t]+(?=\S)/, ligne = () => { const i = z.value.lastIndexOf("\n", z.selectionStart - 1) + 1, f = z.value.indexOf("\n", i); return [i, z.value.slice(i, f < 0 ? undefined : f)]; };
+  const aller = i => { z.focus(); z.setSelectionRange(i, i); z.scrollTop = Math.max(0, z.scrollHeight * z.value.slice(0, i).split("\n").length / z.value.split("\n").length - 40); z.blur(); z.focus(); situer(); }; // ponytail: défilement au prorata des lignes, puis le navigateur ramène le curseur à l'écran
+  const situer = () => {
+    const [i] = ligne(), T = []; let n = 0;
+    for (const x of z.value.split("\n")) { const m = x.match(TITRE); if (m) T.push([n, Math.min(Math.max(m[1].length, 2), 4), x.slice(m[0].length).replace(/[ \t]*#*$/, "")]); n += x.length + 1; }
+    niveau.value = (T.find(t => t[0] === i) || [0, 0])[1]; bplan.hidden = !T.length; if (!T.length) plan.open = false;
+    const ici = T.findLast(t => t[0] <= i)?.[0];
+    arbre.replaceChildren(...T.map(([n, k, t]) => { const li = document.createElement("li"), b = document.createElement("button"); li.className = "r" + (k - 2); b.type = "button"; b.textContent = t; b.dataset.va = n; if (n === ici) b.setAttribute("aria-current", "true"); li.append(b); return li; }));
+  };
+  const ouvrir = o => { plan.open = o; bplan.setAttribute("aria-expanded", o); bplan.textContent = o ? "Masquer le plan" : "Plan"; localStorage.setItem("plan", o ? "oui" : "non"); };
+  bplan.addEventListener("click", () => ouvrir(!plan.open)); arbre.addEventListener("click", e => { const b = e.target.closest("[data-va]"); if (b) { aller(+b.dataset.va); if (!grand.matches) ouvrir(false); } });
+  niveau.addEventListener("change", () => {
+    const [i, l] = ligne(), vieux = (l.match(/^ {0,3}#{1,6}[ \t]*/) || [""])[0], neuf = +niveau.value ? "#".repeat(niveau.value) + " " : "", ou = Math.max(z.selectionStart + neuf.length - vieux.length, i + neuf.length);
+    z.focus(); z.setSelectionRange(i, i + vieux.length);
+    if (!document.execCommand(neuf ? "insertText" : "delete", false, neuf)) z.setRangeText(neuf, i, i + vieux.length, "end");
+    z.setSelectionRange(ou, ou); tape(); situer();
+  });
+  for (const t of ["keyup", "click", "focus", "input"]) z.addEventListener(t, situer); situer(); if (grand.matches && !bplan.hidden && localStorage.getItem("plan") === "oui") ouvrir(true);
 }

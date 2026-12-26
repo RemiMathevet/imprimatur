@@ -77,6 +77,12 @@ for d in TOUT:
         r, fig = calc(*CAS, langue=la, **d); t = " ".join(r[k] for k in ("resultat", "methode", "legende", "legende_figure")); assert not (perdus := {k for k in re.findall(r"⟦(\w+)⟧", t)} - r["chiffres"].keys()), (d, perdus)
         assert len({l.replace("\\|", "").count("|") for l in r["tableau"].split("\n")}) == 1 and "nan" not in r["tableau"] + t and "None" not in t and (fig is None) == (d["question"] == "decrire"), (d, la, r["tableau"])
         assert la == "fr" or not re.search(r"[éèàç]|\bdes\b|\ble\b| ; ", re.sub(r"témoin|Cramér|⟦\w+⟧", "", t + r["tableau"])), (d, t, r["tableau"]); json.dumps(r)
+# des classes qui portent un « < » : seul un « < » entre deux espaces sépare l'ordre ; apparié sans borne : refusé avant de remplir la mémoire ; ex æquo comptés sur les valeurs absolues
+cl_ = ["<5", "5-10", ">10"]; k_ = lambda o=None: calc(*jeu(a=cl_ * 10, b=cl_ * 9 + ["<5", "<5", ">10"]), question="accord", a=0, b=1, test="pondere", **({"ordre": o} if o else {}))[0]["brut"]["effet"]
+assert abs(k_("<5 < 5-10 < >10") - k_(">10 < 5-10 < <5")) < 1e-9 and abs(k_("<5 < 5-10 < >10") - k_()) > 1e-4 and k_() > .9      # l'ordre écrit est celui qui sert ; sans lui, l'ordre alphabétique range « 5-10 » avant « <5 »
+try: T.decalage(np.arange(1., 7200.)); raise SystemExit("apparié sans borne")
+except T.Refus: pass
+x_ = np.array([1., -1, 2, -2, 3, 4, 5, 6, 7, 8] * 6); lo_, hi_ = T.decalage(x_)[1:3]; s_ = math.sqrt(60 * 61 * 121 / 24 - T.liens_(abs(x_)) / 48); assert T.liens_(abs(x_)) > T.liens_(x_) and lo_ <= hi_ and s_ > 0
 # ---------- cas limites : notation scientifique, trop peu de différences non nulles, lectures opposées
 assert T.decimales([1e-5, 2e-5]) == 4 and T.decimales([1e20, 2e20]) == 1 and f.p(math.nan) == "–"
 r = calc(*jeu(m=[1e-5 * i for i in range(1, 21)], g=["a"] * 10 + ["b"] * 10), question="comparer", mesure=0, groupe=1)[0]; assert "nan" not in r["tableau"]

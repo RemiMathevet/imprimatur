@@ -38,6 +38,12 @@ for mauvais in ("2020-01-01_00h00", "../t"):
     try: S.revenir(D, base, mauvais); raise SystemExit("copie inconnue acceptée")
     except FileNotFoundError: pass
 
+# le fichier du service est tronqué : il ne remplace pas la bonne copie, la sauvegarde le dit, et le retour le répare
+S.faire(base, D); f_ = d / "figures" / f1; bon_ = f_.read_bytes(); f_.write_bytes(bon_[:100]); e = S.faire(base, D)
+assert e["manque"] == [f"figures/{f1}"] and (D / "figures" / f1).read_bytes() == bon_ and not S.verifier(D)[2] and S.etat(D)["manque"] == [f"figures/{f1}"], e
+con.close(); S.revenir(D, base); con = A.ouvrir(base); assert f_.read_bytes() == bon_ and not S.faire(base, D)["manque"]
+(D / "figures" / f1).write_bytes(bon_[:100]); assert S.faire(base, D)["neufs"] == 1 and (D / "figures" / f1).read_bytes() == bon_      # à l'inverse, une copie abîmée est refaite depuis le bon fichier
+
 # ---------- tri : les 14 dernières, puis la première de chaque mois pendant un an
 T = Path(tempfile.mkdtemp()); (T / "base").mkdir(); j = datetime.now()
 for i in range(1, 800): shutil.copy(x, T / "base" / f"{j - timedelta(i):%Y-%m-%d}_02h30.db") if i < 40 or (j - timedelta(i)).day < 3 else None
