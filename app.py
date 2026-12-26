@@ -1410,7 +1410,7 @@ def regler_ia(pid):
             nomf = Path(f.filename).name[:120]; octets = f.read()
             try: texte = ia.texte_pdf(octets) if octets[:5] == b"%PDF-" else octets.decode("utf-8")
             except Exception: return redirect(ici + "?souci=fichier")
-        if len(texte.strip()) < 20: return redirect(ici + "?souci=vide")
+        if not re.search(r"\w", texte): return redirect(ici + "?souci=vide")
         i = ecrire("INSERT INTO guides(projet,nom,texte,quand,etat,modele) VALUES(?,?,?,?,?,?)", pid, nomf, texte[:400000], maintenant(), "lecture en cours", app.config["MODELE"])
         threading.Thread(target=_lire_guide, args=(base(), i, texte[:400000]), daemon=True).start()
     elif acte in ("retenir", "ecarter"):

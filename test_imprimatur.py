@@ -178,6 +178,9 @@ C.poster(f"/p/{pid}/proprietes", acte="membre", nom="Lec", role="lecteur", compt
 # sigles proposés : liste courante et autres manuscrits, sans rien appliquer
 con.execute("INSERT INTO versions(partie,n,texte,quand,note) VALUES((SELECT id FROM parties WHERE projet=1 AND titre='Discussion'),90,'Une IHC et une VEI.','2026-01-01','')"); con.commit(); h = I.lire("/p/1/sigles").get_data(as_text=True); assert "immunohistochimie</button>" in h and "immunohistochimie" not in I.lire("/p/1/export.html").get_data(as_text=True)
 
+# consignes tapées à la main, même très courtes
+assert ia.morceaux("Arial 11") == ["Arial 11"] and ia.morceaux("  ") == [] and [(r["champ"], r["valeur"]) for r in ia.lire_guide("Arial taille 11", "", "", lambda *_: {"delais": [], "forme": [dict(champ="police", valeur="Arial", libelle="", citation="Arial"), dict(champ="taille", valeur="11", libelle="", citation="taille 11"), dict(champ="marge", valeur="3", libelle="", citation="taille 11")]})[0]] == [("police", "Arial"), ("taille", "11")]
+
 # données : tableaux lus et figés, nominatif refusé, rien d'ouvert hors des dossiers déclarés, tableau du manuscrit tiré et surveillé
 import donnees as DN, openpyxl
 def xl(**F):

@@ -3,11 +3,12 @@ import json, re, subprocess, unicodedata, urllib.request
 
 INDICES = re.compile(r"semaine|jours?\b|mois\b|délai|avant la soutenance|police|interligne|marge|justifi|recto|taille|lignes maximum|mots.?cl[ée]s|pagination|vancouver", re.I)
 NOMBRES = {k: i + 1 for i, k in enumerate("un deux trois quatre cinq six sept huit neuf dix".split())} | {"une": 1, "quinze": 15}
+COURT = 2000                                    # au-delà, c'est un guide : on trie les paragraphes et on exige des citations plus longues
 UNITES = {"jour": 1, "semaine": 7, "mois": 30}
 CHAMPS = ("police", "taille", "interligne", "marge", "justifie", "pagination", "autre")
 CONSIGNE = """Tu lis un extrait du guide du thésard d'une faculté de médecine. Relève seulement ce qui y est écrit.
 « delais » : chaque chose à faire un certain nombre de jours, de semaines ou de mois AVANT LA SOUTENANCE. libelle = l'action, courte, sans le délai. avant_soutenance = false si le délai se compte depuis autre chose (inscription, impression, réservation).
-« forme » : chaque consigne de mise en forme du manuscrit. champ = police, taille (en points), interligne, marge (en cm), justifie (valeur « oui »), pagination (valeur « arabe » ou « romain », selon les chiffres demandés), sinon « autre ». valeur = la valeur seule, avec un point décimal (« 2.5 »).
+« forme » : chaque consigne de mise en forme du manuscrit. champ = police, taille (en points), interligne, marge (en cm), justifie (valeur « oui »), pagination (valeur « arabe » ou « romain », selon les chiffres demandés), sinon « autre ». valeur = la valeur seule, avec un point décimal (« 2.5 »). Une consigne par champ : « Arial 11 » en donne deux, police et taille.
 « citation » : la phrase du guide recopiée mot pour mot, sans rien changer ni couper au milieu. Rien trouvé : listes vides.
 Réponds seulement par ce JSON : {"delais": [{"libelle": "", "avant_soutenance": true, "citation": ""}], "forme": [{"champ": "", "valeur": "", "libelle": "", "citation": ""}]}"""
 
@@ -26,7 +27,8 @@ def jours(citation):
 
 
 def morceaux(texte, taille=7000):
-    """Paragraphes utiles seulement, regroupés ; chaque paragraphe gardé vient avec le précédent, pour le contexte."""
+    """Paragraphes utiles seulement, regroupés ; chaque paragraphe gardé vient avec le précédent, pour le contexte. Quelques lignes tapées à la main passent entières."""
+    if len(texte) <= COURT: return [texte.strip()] if texte.strip() else []
     P = [re.sub(r"[ \t]+", " ", p).strip() for p in re.split(r"\n\s*\n", texte) if p.strip()]; P = [p for p in P if not re.search(r"\.{8}", p)]      # sans la table des matières
     garde = sorted({j for i, p in enumerate(P) if INDICES.search(p) for j in (i - 1, i) if j >= 0}); out = [""]
     for i in garde:
@@ -56,12 +58,12 @@ def valide(t):
 
 def trier(brut, source):
     """Garde les règles dont la citation est dans le guide et dont la valeur est dans la citation. Rend (règles, nombre écarté)."""
-    S, out, vues, ecartees = f" {plat(source)} ", [], set(), 0
+    S, out, vues, ecartees = f" {plat(source)} ", [], set(), 0; mini = 8 if len(source) > COURT else 1
     for genre, X in (("délai", brut["delais"]), ("forme", brut["forme"])):
         for x in X:
             c = re.sub(r"\s+", " ", x["citation"]).strip(); champ = x.get("champ"); valeur = (x.get("valeur") or "").strip().replace(",", "."); j = jours(c) if genre == "délai" else None
             if genre == "délai" and not x["avant_soutenance"]: continue
-            bon = len(plat(c)) > 8 and f" {plat(c)} " in S and (j is not None if genre == "délai" else True)
+            bon = len(plat(c)) > mini and f" {plat(c)} " in S and (j is not None if genre == "délai" else True)
             if bon and champ in ("taille", "interligne", "marge"):
                 valeur = (re.findall(r"\d+(?:\.\d+)?", valeur) or [""])[0]; bon = bool(valeur) and float(valeur) in {float(n.replace(",", ".")) for n in re.findall(r"\d+(?:[.,]\d+)?", c)}
             if bon and champ == "police": bon = plat(valeur) != "" and f" {plat(valeur)} " in f" {plat(c)} "
