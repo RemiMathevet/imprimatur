@@ -175,6 +175,13 @@ I.poster("/comptes", acte="actif", id=un("SELECT id FROM comptes WHERE cle='zoe-
 chemin = lien(I.poster("/comptes", acte="creer", nom="Interne", genre="partage").get_data(as_text=True)); s_ = A.app.test_client(); act(s_, chemin, mdp=mdp, encore=mdp); assert s_.get("/p/1").status_code == 200 and act(s_, "/nouveau", nom="x").status_code == 403 and entrer(A.app.test_client(), "interne", mdp, ip="7").status_code == 303
 # lecteur d'un vrai manuscrit : il lit, n'écrit rien, même avec un compte personnel
 C.poster(f"/p/{pid}/proprietes", acte="membre", nom="Lec", role="lecteur", compte="autre"); assert X.lire(f"/p/{pid}").status_code == 200 and "reste" not in X.lire(f"/p/{pid}").get_data(as_text=True) and X.poster(f"/p/{pid}/partie/{pa}/relecture").status_code == 403
+# manuscrit neuf : toutes ses pages s'ouvrent, quel que soit le genre et le rôle de qui le crée
+for ge in ("these", "article"):
+    for ro in ("interne", "directeur"):
+        n_ = re.search(r"\d+", C.poster("/nouveau", genre=ge, langue="fr", role=ro, titre="Neuf", nom="C", limite="2030-10-31").location)[0]; p_ = str(un("SELECT id FROM parties WHERE projet=?", n_))
+        for x in A.app.url_map.iter_rules():
+            if "GET" in x.methods and "<int:pid>" in x.rule and not re.search(r"<(?!int:pid|int:paid)|docx", x.rule): assert C.lire(x.rule.replace("<int:pid>", n_).replace("<int:paid>", p_)).status_code in ((200, 404) if ro == "interne" else (200, 403, 404)), (ge, ro, x.rule)
+        assert ("Personne n’écrit encore" in C.lire(f"/p/{n_}").get_data(as_text=True)) == (ro == "directeur") and (ge == "article" or C.poster(f"/p/{n_}/calendrier", acte="mail").status_code == 302)
 # sigles proposés : liste courante et autres manuscrits, sans rien appliquer
 con.execute("INSERT INTO versions(partie,n,texte,quand,note) VALUES((SELECT id FROM parties WHERE projet=1 AND titre='Discussion'),90,'Une IHC et une VEI.','2026-01-01','')"); con.commit(); h = I.lire("/p/1/sigles").get_data(as_text=True); assert "immunohistochimie</button>" in h and "immunohistochimie" not in I.lire("/p/1/export.html").get_data(as_text=True)
 
@@ -233,6 +240,8 @@ z = A.app.test_client(); assert entrer(z, "soffoet", "soffoet").status_code == 3
 V, W = client("soffoet"), client("soffoet"); V.lire("/"); W.lire("/"); V.poster("/p/1/proprietes", acte="titre", titre="Titre de V", langue="fr"); assert b"Titre de V" in V.lire("/").data and b"Titre de V" not in W.lire("/").data and len(list((dd / "visites").iterdir())) == 3
 assert V.poster("/p/1/references", acte="verifier").status_code == 403 and V.lire("/destinations").status_code == 403 and "rétractée" in V.lire("/p/1/references").get_data(as_text=True) and "Interligne de 1,5" in V.lire("/p/1/ia").get_data(as_text=True)
 for u in ("/", "/nouveau", "/archives", "/p/1", "/p/1/figures", "/p/1/planche", "/p/1/sigles", "/p/1/permis", "/p/1/mails", "/p/1/envoyer", "/p/1/proprietes"): assert V.lire(u).status_code == 200, u
+# dans la démonstration, on joue aussi les rôles de son propre manuscrit
+n_ = re.search(r"\d+", V.poster("/nouveau", genre="article", langue="fr", role="directeur", titre="Mien", nom="Moi").location)[0]; V.poster(f"/p/{n_}/proprietes", acte="membre", nom="Plume", role="interne"); i_ = re.search(r'value="(\d+)"[^>]*>rédaction · Plume', V.lire(f"/p/{n_}").get_data(as_text=True))[1]; V.poster(f"/p/{n_}/comme", membre=i_); assert V.lire(f"/p/{n_}/partie/{re.search(r'/partie/(\d+)', V.lire(f'/p/{n_}').get_data(as_text=True))[1]}/ecrire").status_code == 200
 # compte de présentation : seul à voir le vrai manuscrit, même dans un navigateur qui passe d'un compte à l'autre
 (d / "priv" / "base" / "visites").mkdir(); A.app.config["PRIVE"] = json.loads((d / "priv" / "base" / "compte.json").read_text()) | {"db": str(d / "priv" / "base" / "demo.db")}; k = A.app.test_client(); vu = lambda k: "Secret paper" in k.get("/").get_data(as_text=True)
 assert entrer(k, "presentation", "soffoet", ip="8").status_code == 401 and entrer(k, "presentation", mp, ip="8").status_code == 303 and vu(k) and k.get("/p/2").status_code == 200 and "presentation" not in A.app.test_client().get("/connexion").get_data(as_text=True)

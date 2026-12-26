@@ -181,6 +181,11 @@ def _entetes(r):
     return r
 
 
+def jouable(p):
+    """Un administrateur joue chaque rôle de la thèse fictive ; dans la démonstration, de tout manuscrit, puisque la copie est à lui."""
+    return g.admin and (p["demo"] or bool(app.config["VISITES"]) and len(g.membres) > 1)
+
+
 def projet(pid, *roles):
     """Projet + rôle de la personne connectée (g.m), 404 si elle n'en est pas ; 403 si son rôle ne convient pas."""
     p = un("SELECT * FROM projets WHERE id=?", pid) or abort(404)
@@ -190,6 +195,7 @@ def projet(pid, *roles):
     g.m = next((m for m in g.membres if g.compte in (m["compte"] or "").split()), None)
     if p["demo"] and g.admin:
         g.m = next((m for m in g.membres if str(m["id"]) == request.cookies.get("comme")), g.membres[0])
+    elif jouable(p): g.m = next((m for m in g.membres if str(m["id"]) == request.cookies.get("comme")), g.m)
     elif p["demo"] and not g.m:                 # la thèse fictive se lit avec n'importe quel compte
         g.m = {"id": 0, "nom": g.qui, "role": "lecteur"}
     if g.m and g.lecture: g.m = g.m | {"role": "lecteur"}
@@ -577,7 +583,7 @@ def il_y_a(s):
     return "aujourd'hui" if n <= 0 else "hier" if n == 1 else f"il y a {n} jours"
 
 
-app.jinja_env.globals.update(VISITES=lambda: bool(app.config["VISITES"]), ROLES_=ROLES, APPELS=APPELS, nom=nom, AVIS=AVIS, jj=jj, g=g, PAGINATIONS=PAGINATIONS)
+app.jinja_env.globals.update(jouable=jouable, VISITES=lambda: bool(app.config["VISITES"]), ROLES_=ROLES, APPELS=APPELS, nom=nom, AVIS=AVIS, jj=jj, g=g, PAGINATIONS=PAGINATIONS)
 
 
 def page(gabarit, onglet="manuscrit", code=200, **k): return render_template(gabarit, p=g.p, onglet=onglet, m=g.m, **k), code
@@ -598,13 +604,13 @@ def accueil():
 @app.route("/p/<int:pid>")
 def manuscrit(pid):
     p = projet(pid); J = calendrier(p)
-    return page("projet.html", P=parties(pid), A=alertes(p), suivant=next((j for j in J if not j["ok"]), None), marge=marge(p, J) if J else None, T=q("SELECT * FROM taches WHERE projet=? ORDER BY fait IS NOT NULL, id", pid))
+    return page("projet.html", sans_auteur=not interne()["nom"], P=parties(pid), A=alertes(p), suivant=next((j for j in J if not j["ok"]), None), marge=marge(p, J) if J else None, T=q("SELECT * FROM taches WHERE projet=? ORDER BY fait IS NOT NULL, id", pid))
 
 
 @app.post("/p/<int:pid>/comme")
 def comme(pid):
     p = projet(pid)
-    if not (p["demo"] and g.admin and champ("membre") in {str(m["id"]) for m in g.membres}):
+    if not (jouable(p) and champ("membre") in {str(m["id"]) for m in g.membres}):
         abort(403)
     r = redirect(f"/p/{pid}"); r.set_cookie("comme", champ("membre"), samesite="Lax", httponly=True, secure=request.host == app.config["HOTE"])
     return r
@@ -763,7 +769,7 @@ def regler(pid):
                     ecrire("UPDATE jalons SET jours=? WHERE id=? AND projet=?", min(max(int(champ(f"j{j['id']}")), 0), 1500), j["id"], pid)
         elif acte == "mail":
             A = alertes(p); J = calendrier(p); s = next((j for j in J if not j["ok"]), None)
-            mail(p, next(m for m in g.membres if m["role"] == "interne"), "Point d'étape", (f"Prochaine échéance : {s['libelle']}, le {fr(s['vise'])}.\n\n" if s else "") + ("À surveiller :\n" + "\n".join("- " + a[1] for a in A) if A else "Rien à signaler."), f"/p/{pid}/calendrier")
+            mail(p, interne() | {"role": "interne"}, "Point d'étape", (f"Prochaine échéance : {s['libelle']}, le {fr(s['vise'])}.\n\n" if s else "") + ("À surveiller :\n" + "\n".join("- " + a[1] for a in A) if A else "Rien à signaler."), f"/p/{pid}/calendrier")
         else: abort(400)
     except ValueError:
         abort(400)
