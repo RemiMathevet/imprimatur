@@ -20,10 +20,11 @@ Suivi de thèse et d'article pour un service : écrire, relire, tenir les délai
 - **À voir** : une bulle prévient qui relit d'une demande, et qui écrit d'une relecture rendue, d'une réponse ou d'une version écrite par un autre. Vérifié chaque minute, page ouverte ; sur ordinateur, le navigateur peut prévenir hors de l'onglet.
 - **Liens de lecture** : pour un cosignataire ou un juré sans compte, le manuscrit en une page, 7 à 90 jours, avec ou sans les lames. Le lien se coupe d'un geste. Qui l'a peut lire.
 - **Menu Fichier** : nouveau manuscrit (vide, Markdown ou dossier exporté), archives, accès, envoi au service.
+- **Menu Paramètres** : couleurs (claires, sombres, contraste fort et trois autres), taille du texte et largeur de la page, gardées par appareil ; pour l'administrateur, dossiers et adresses du service, comptes, et ce qui a été réglé au lancement.
 
 ## Envoyer au service
 
-L'administrateur règle les destinations dans le menu : un dossier du serveur (un partage réseau monté), ou une adresse `http://` ou `https://`, nom ou IP, qui accepte le dépôt WebDAV (`PUT`). Les dossiers permis se donnent au lancement : `--racine-export /srv/theses`.
+L'administrateur règle les destinations dans le menu Paramètres : un dossier du serveur (un partage réseau monté), ou une adresse `http://` ou `https://`, nom ou IP, qui accepte le dépôt WebDAV (`PUT`). Les dossiers permis se donnent au lancement : `--racine-export /srv/theses`.
 
 ## Données
 

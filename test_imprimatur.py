@@ -343,6 +343,20 @@ verser(cas_.replace(b"poids_placenta", b"poids")); r = I.poster("/p/1/stats/2", 
 assert I.poster("/p/1/stats", critere="Autre chose").status_code == 302 and "après 2 calculs" in vu(I, "/p/1/stats"); con.execute("INSERT INTO versions(partie,n,texte,quand) VALUES(?,99,'Un [@stat:9.effet] et [@stat:1.rien].','2026-01-01T00:00:00')", (res,)); con.commit(); assert vu(I, f"/p/1/partie/{res}").count("clé inconnue") == 2
 photo_.backup(con); con.commit()
 
+# Paramètres : l'affichage tient dans un cookie, chacun règle le sien ; seul l'administrateur voit le serveur
+tete = lambda k, u="/": vu(k, u).split(">")[1]; assert "data-" not in tete(X); assert X.poster("/parametres", theme="lumi", de="/p/1/stats").location == "/parametres?de=/p/1/stats" and 'data-theme="lumi"' in tete(X, "/p/1") and "data-" not in tete(C)
+X.poster("/parametres", taille="grande"); assert 'data-theme="lumi" data-taille="grande"' in tete(X) and "data-largeur" not in tete(X); assert X.poster("/parametres", theme="<x>").status_code == X.poster("/parametres").status_code == 400 and 'data-theme="lumi"' in tete(X); X.poster("/parametres", theme="auto", taille="normale"); assert "data-" not in tete(X)
+for faux in ('"><script>.grande', "lumi", "....", ""): assert "<script>" not in A.app.test_client().get("/connexion", headers={"Cookie": f"affichage={faux}"}).get_data(as_text=True)
+with A.app.test_request_context(headers={"Cookie": "affichage=x.grande.large.y"}): assert A.affichage() == {"theme": "auto", "taille": "grande", "largeur": "large"}
+for faux in ("//ailleurs.exemple", "https://ailleurs.exemple", "/p/1?x=//y", "javascript:x"): assert X.poster("/parametres", theme="auto", de=faux).location == "/parametres" and "Revenir au manuscrit" not in vu(X, "/parametres?de=" + faux)
+h = vu(I, "/parametres"); assert "Ce serveur" in h and "/destinations" in h and "accessible" in h and all(x not in vu(X, "/parametres") for x in ("Ce serveur", "/destinations", "/comptes", str(d)))
+# chaque thème reste lisible : 4,5 pour 1 au moins, sur chaque fond ; et le sombre choisi est celui de l'appareil
+css = "".join((A.Path(A.__file__).with_name("static") / f).read_text() for f in ("style.css", "themes.css")); bloc_ = lambda s: dict(re.findall(r"--(\w+):(#\w+)", re.search(re.escape(s) + r"\{([^}]*)\}", css)[1]))
+def clarte(c): c = c[1:] if len(c) == 7 else "".join(x * 2 for x in c[1:]); L_ = [int(c[i:i + 2], 16) / 255 for i in (0, 2, 4)]; return sum(p_ * (x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4) for p_, x in zip((.2126, .7152, .0722), L_))
+contraste = lambda a, b: (max(clarte(a), clarte(b)) + .05) / (min(clarte(a), clarte(b)) + .05); assert bloc_(":root:not([data-theme])") == bloc_("[data-theme=sombre]")
+for t_ in list(A.AFFICHAGE["theme"])[1:]:
+    V_ = bloc_(f"[data-theme={t_}]"); assert len(V_) == 14, (t_, len(V_)); bas_ = [(t_, a, b, round(contraste(V_[a], V_[b]), 1)) for a in ("texte", "doux", "ok", "ko", "att", "lien") for b in ("fond", "carte") if contraste(V_[a], V_[b]) < 4.5] + [(t_, a, b) for a, b in (("texte", "bande"), ("texte", "ins"), ("texte", "del"), ("texte", "neuf"), ("fond", "lien")) if contraste(V_[a], V_[b]) < 4.5]; assert not bas_, bas_
+
 # l'article cité soutient-il la phrase ? Découpe en phrases, garde-fous du code, pannes, reprise, avis d'une personne
 assert [s for s, _ in A.phrases("# T\n\nVu par Khong et al. [@k] et p. ex.\n**ici**. « Oui » dit-il. [@a; @b] Fin [@c].\n\n- puce [@e].\n- autre [@f; @fig:x]\n\n| 12 % [@g] | non |")] == ["Vu par Khong et al. [@k] et p. ex. **ici**.", "« Oui » dit-il [@a; @b].", "Fin [@c].", "- puce [@e].", "- autre [@f; @fig:x]", "| 12 % [@g] | non |"]
 assert [ia.couvert(x) for x in ("A 1 ⟦ICI⟧ et 2.", "Un tiers ⟦autre⟧⟦ICI⟧, et 624 ⟦autre⟧.", "Un 5 ⟦autre⟧, un 6 ⟦ICI⟧.")] == ["A 1 ⟦ICI⟧ et 2.", "Un tiers ", ", un 6 "]

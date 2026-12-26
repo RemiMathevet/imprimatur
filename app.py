@@ -189,7 +189,7 @@ def _auth():
     if not c: return app.config["PORTE"].refuser()
     g.compte, g.admin, g.lecture, g.qui = c["cle"], bool(c["admin"]), bool(c["lecture"]), c["nom"]; g.lien = c.get("lien")
     if g.lien and (request.endpoint not in ("lire", "export", "servir_figure", "passe", "liaison")): return redirect("/lire") if request.method == "GET" else abort(403)      # un invité n'a qu'une page
-    if g.lecture and request.method == "POST": abort(403)
+    if g.lecture and request.method == "POST" and request.endpoint != "parametres": abort(403)      # l'affichage ne touche que son cookie
     if app.config["VISITES"]: ouvrir_visite()
 
 
@@ -632,7 +632,7 @@ def il_y_a(s):
     return "aujourd'hui" if n <= 0 else "hier" if n == 1 else f"il y a {n} jours"
 
 
-app.jinja_env.globals.update(NON_REPRIS=retour.NON_REPRIS, nouveautes=lambda: nouveautes(), SANS_TOTP=lambda: app.config["SANS_TOTP"], OCULARIUM=lambda: app.config["OCULARIUM"], jouable=jouable, VISITES=lambda: bool(app.config["VISITES"]), ROLES_=ROLES, APPELS=APPELS, nom=nom, AVIS=AVIS, jj=jj, g=g, PAGINATIONS=PAGINATIONS)
+app.jinja_env.globals.update(affichage=lambda: affichage(), NON_REPRIS=retour.NON_REPRIS, nouveautes=lambda: nouveautes(), SANS_TOTP=lambda: app.config["SANS_TOTP"], OCULARIUM=lambda: app.config["OCULARIUM"], jouable=jouable, VISITES=lambda: bool(app.config["VISITES"]), ROLES_=ROLES, APPELS=APPELS, nom=nom, AVIS=AVIS, jj=jj, g=g, PAGINATIONS=PAGINATIONS)
 
 
 def page(gabarit, onglet="manuscrit", code=200, **k): return render_template(gabarit, p=g.p, onglet=onglet, m=g.m, **k), code
@@ -1857,6 +1857,31 @@ def archives(): return libre("archives.html", P=[p for p in mes_projets() if p["
 
 # --- envoi vers le service : dossier (partage réseau monté sur ce serveur) ou adresse (WebDAV : PUT). Seul un admin règle les destinations.
 def dossier_permis(c, racines="RACINES"): return any(Path(c).resolve().is_relative_to(Path(r).resolve()) for r in app.config[racines])
+
+
+AFFICHAGE = {"theme": {"auto": "Comme l’appareil", "clair": "Clair", "sombre": "Sombre", "lumi": "Lumi", "contraste": "Contraste fort", "terminal": "Terminal", "win98": "Windows 98"},
+             "taille": {"petite": "Petite", "normale": "Normale", "grande": "Grande", "geante": "Très grande"}, "largeur": {"normale": "Normale", "large": "Large", "pleine": "Toute la fenêtre"}}
+
+
+def affichage():
+    """Le choix de cet appareil, dans son cookie : lu par le serveur, donc appliqué dès l'ouverture de la page. Une valeur inconnue est ignorée."""
+    v = dict(zip(AFFICHAGE, request.cookies.get("affichage", "").split(".")))
+    return {k: v[k] if v.get(k) in C else "auto" if k == "theme" else "normale" for k, C in AFFICHAGE.items()}
+
+
+def ouvert(d): return d["genre"] == "dossier" and Path(d["cible"]).is_dir() and os.access(d["cible"], os.R_OK if d["sens"] == "lecture" else os.W_OK)
+
+
+@app.route("/parametres", methods=["GET", "POST"])
+def parametres():
+    de = request.values.get("de", ""); de = de if re.fullmatch(r"/p/\d+[\w/-]*", de) else None; c = app.config
+    if request.method == "POST":
+        neuf = {k: champ(k) for k, C in AFFICHAGE.items() if champ(k) in C} or abort(400); r = redirect("/parametres" + (f"?de={de}" if de else ""))
+        r.set_cookie("affichage", ".".join((affichage() | neuf).values()), max_age=400 * 86400, samesite="Lax", httponly=True, secure=request.host == c["HOTE"]); return r
+    if not g.admin or c["VISITES"]: return libre("parametres.html", de=de, serveur=None, AFFICHAGE=AFFICHAGE)
+    serveur = [("Connexion", "mot de passe seul" if c["SANS_TOTP"] else "mot de passe et code"), ("IA locale", c["MODELE"] if c["MAGOS"] else "coupée"), ("Mails", "vers une seule adresse d’essai" if c["MAIL_SCRIPT"] and c["MAIL_A"] else "écrits au journal, jamais envoyés"),
+               ("Visionneuse Ocularium", c["OCULARIUM"] or "non reliée"), ("Dossiers que je peux ouvrir en lecture", c["RACINES_DONNEES"]), ("Dossiers où je peux déposer", c["RACINES"])]
+    return libre("parametres.html", de=de, serveur=serveur, AFFICHAGE=AFFICHAGE, D=[d | {"ouvert": ouvert(d)} for d in q("SELECT * FROM destinations ORDER BY nom")], comptes=un("SELECT count(*) n FROM comptes WHERE actif=1")["n"])
 
 
 @app.route("/destinations", methods=["GET", "POST"])
