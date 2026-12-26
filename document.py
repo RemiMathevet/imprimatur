@@ -20,12 +20,12 @@ def romain(n):
     return out
 
 
-def sections(x):
-    """Marges égales en haut et en bas, pied de page dans la marge, et deux sections si le document porte §SECTION§."""
+def sections(x, marque="§SECTION§"):
+    """Marges égales en haut et en bas, pied de page dans la marge, et deux sections si le document porte le marqueur de section."""
     x = re.sub(r'w:top="(\d+)" w:footer="\d+" w:bottom="\d+"', r'w:top="\1" w:footer="708" w:bottom="\1"', x)
-    if "§SECTION§" not in x: return x
-    page = "".join(re.search(rf"<w:{b}[^>]*/>", x)[0] for b in ("pgSz", "pgMar")); i = x.index("§SECTION§"); j = x.rindex("</w:pPr>", 0, i)
-    x = x[:j] + f'<w:sectPr><w:type w:val="nextPage"/>{page}</w:sectPr>' + x[j:i] + x[i + 9:]; k = x.rindex("<w:sectPr>")
+    if not marque or marque not in x: return x
+    page = "".join(re.search(rf"<w:{b}[^>]*/>", x)[0] for b in ("pgSz", "pgMar")); i = x.index(marque); j = x.rindex("</w:pPr>", 0, i)
+    x = x[:j] + f'<w:sectPr><w:type w:val="nextPage"/>{page}</w:sectPr>' + x[j:i] + x[i + len(marque):]; k = x.rindex("<w:sectPr>")
     return x[:k] + x[k:].replace('w:type w:val="nextPage"', 'w:type w:val="oddPage"').replace("<w:pgNumType ", '<w:pgNumType w:start="1" ')
 
 
@@ -42,13 +42,13 @@ def modifier(f, fonction):
     f.write_bytes(out.getvalue())
 
 
-def convertir(html, fmt, premiere=None, chiffres="arabic"):
+def convertir(html, fmt, premiere=None, chiffres="arabic", section="§SECTION§"):
     """premiere : nom de l'ancre qui porte la page 1."""
     html = re.sub(r' class="(titre|image|legende)[^"]*"', ' align="center"', html).replace(' class="cite"', "")      # LibreOffice ignore les classes, et une classe sur <sup> lui fait perdre l'exposant
     html = re.sub(r"<(/?)strong>", r"<\1b>", re.sub(r"<(/?)em>", r"<\1i>", html))      # en styles, LibreOffice n'en garde qu'un des deux : le gras italique devenait gras
     html = html.replace("<table>", '<table border="1" cellspacing="0" cellpadding="4" width="100%">')
     with PLACES, tempfile.TemporaryDirectory() as d:
-        f = Path(d) / "m.docx"; (Path(d) / "m.html").write_text(html, encoding="utf-8"); soffice(d, "m.html", "docx", "--infilter=HTML (StarWriter)"); modifier(f, sections)
+        f = Path(d) / "m.docx"; (Path(d) / "m.html").write_text(html, encoding="utf-8"); soffice(d, "m.html", "docx", "--infilter=HTML (StarWriter)"); modifier(f, lambda x: sections(x, section))
         if "§P:" in html:
             brut = f.read_bytes(); modifier(f, lambda x: champs(x, {})); soffice(d, "m.docx", PDF)               # premier passage : où tombe chaque ancre
             P = {m[2]: int(m[1]) for m in re.finditer(r'^\s*(\d+) \[.*\] "(.+)"$', subprocess.run(["pdfinfo", "-dests", f"{d}/m.pdf"], check=True, capture_output=True, text=True).stdout, re.M)}

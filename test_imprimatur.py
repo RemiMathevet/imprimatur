@@ -410,4 +410,32 @@ n_ = re.search(r"\d+", V.poster("/nouveau", genre="article", langue="fr", role="
 (d / "priv" / "base" / "visites").mkdir(); A.app.config["PRIVE"] = json.loads((d / "priv" / "base" / "compte.json").read_text()) | {"db": str(d / "priv" / "base" / "demo.db")}; k = A.app.test_client(); vu = lambda k: "Secret paper" in k.get("/").get_data(as_text=True)
 assert entrer(k, "presentation", "soffoet", ip="8").status_code == 401 and entrer(k, "presentation", mp, ip="8").status_code == 303 and vu(k) and k.get("/p/2").status_code == 200 and "presentation" not in A.app.test_client().get("/connexion").get_data(as_text=True)
 k.post("/deconnexion", headers={"Origin": "http://localhost"}); entrer(k, "soffoet", "soffoet", ip="8"); assert not vu(k) and k.get("/p/2").status_code == 404 and k.get("/p/1").status_code == 200
+
+# régressions audit : plages géantes, IA sans JSON, URL sans utilisateur mais avec mot de passe, remplacement + nettoyage, multi-hôtes, IP hors boucle locale, permis.docx sur article
+assert importer.lire("# Intro\n\nVoir [1-999999999].\n\n# References\n\n1. A. T. 2020.", cle_libre=lambda c, p: "r1")["parties"] == [("Intro", "Voir [1-999999999].")]
+assert ia.valide("Aucune règle trouvée.") == {"delais": [], "forme": []}
+import donnees as DN_
+assert not any(DN_.adresse_permise(u, ["http://h:1/a"]) for u in ("http://:secret@h:1/a/x.csv", "http://h:1/a/%25252e%25252e/b", "http://h:1/a/..\\b"))
+with A.app.test_request_context("/connexion", headers={"CF-Connecting-IP": "1.2.3.4"}, environ_base={"REMOTE_ADDR": "198.51.100.7"}): assert A.app.config["PORTE"].ip() == "198.51.100.7"
+with A.app.test_request_context("/connexion", headers={"CF-Connecting-IP": "1.2.3.4"}, environ_base={"REMOTE_ADDR": "127.0.0.1"}): assert A.app.config["PORTE"].ip() == "1.2.3.4"
+# remplacement d'un CSV par un XLSX : extension mise à jour, fiche lisible, ancien fichier supprimé, nom suspect refusé
+import openpyxl
+wb = openpyxl.Workbook(); ws = wb.active; ws.append(["groupe", "score"]); ws.append(["a", 1]); ws.append(["b", 2]); xb = io.BytesIO(); wb.save(xb)
+assert V.poster("/p/1/donnees", nom="Rempl", nature="traitée", origine="fichier", fichier=(io.BytesIO(b"a;b\n1;2\n"), "orig.csv")).status_code == 302
+dv = A.Path(dd / "visites"); r_v = V.lire("/p/1/donnees").get_data(as_text=True); did_ = int(re.findall(r'/p/1/donnees/(\d+)"><b>Rempl</b>', r_v)[-1])
+assert V.poster(f"/p/1/donnees/{did_}", acte="remplacer", fichier=(io.BytesIO(b"a;b\n1;2\n"), "26P1234.csv")).status_code == 400
+anc_ = list(dv.glob("*/donnees/*.csv")); assert V.poster(f"/p/1/donnees/{did_}", acte="remplacer", fichier=(io.BytesIO(xb.getvalue()), "neuf.xlsx")).status_code == 302
+assert "neuf.xlsx" in V.lire(f"/p/1/donnees/{did_}").get_data(as_text=True) and "score" in V.lire(f"/p/1/donnees/{did_}").get_data(as_text=True) and len(list(dv.glob("*/donnees/*.csv"))) == len(anc_) - 1
+assert V.poster("/p/1/references", acte="retirer", ref="pas-un-entier").status_code == 302
+assert V.lire(f"/p/{n_}/permis.docx").status_code == 404
+# multi-hôtes : cookies Secure, Origin accepté et lien d'invitation sans espace
+hote0 = A.app.config["HOTE"]; A.app.config["HOTE"] = "un.exemple deux.exemple"; A.app.config["PORTE"].hotes = A.app.config["HOTE"].split()
+r_p = V.post("/parametres", base_url="https://deux.exemple", data={"theme": "clair"}, headers={"Origin": "https://deux.exemple"})
+assert r_p.status_code == 401
+with A.app.test_client() as km:
+    with km.session_transaction(base_url="https://deux.exemple") as s: s.update(c="soffoet", j=A.app.config["PORTE"].jeton(A.chercher("soffoet")))
+    r_p = km.post("/parametres", base_url="https://deux.exemple", data={"theme": "clair"}, headers={"Origin": "https://deux.exemple"})
+    assert r_p.status_code == 302 and any("affichage=" in h and "Secure" in h for h in r_p.headers.getlist("Set-Cookie"))
+assert A.inviter(con, un("SELECT id FROM comptes LIMIT 1")).startswith("https://un.exemple/invitation/")
+A.app.config["HOTE"] = hote0; A.app.config["PORTE"].hotes = hote0.split()
 print("OK")

@@ -88,9 +88,14 @@ def permis(chemin, dossiers):
     return p if any(p.is_relative_to(r := Path(d).resolve()) and not any(x.startswith(".") for x in p.relative_to(r).parts) for d in dossiers) else None
 
 
+def _dec(p):
+    while (q := urllib.parse.unquote(p)) != p: p = q
+    return p
+
+
 def adresse_permise(url, bases):
-    u = urllib.parse.urlparse(url); ici = lambda x: (x.scheme, x.hostname, x.port)
-    return u.scheme in ("http", "https") and not u.username and ".." not in urllib.parse.unquote(urllib.parse.unquote(u.path)) and any(ici(u) == ici(b := urllib.parse.urlparse(x)) and (u.path + "/").startswith(b.path.rstrip("/") + "/") for x in bases)
+    u = urllib.parse.urlparse(url); ici = lambda x: (x.scheme, x.hostname, x.port); p = _dec(u.path)
+    return u.scheme in ("http", "https") and not (u.username or u.password) and "@" not in u.netloc and ".." not in p and "\\" not in p and any(ici(u) == ici(b := urllib.parse.urlparse(x)) and (u.path + "/").startswith(b.path.rstrip("/") + "/") for x in bases)
 
 
 class SansDetour(urllib.request.HTTPRedirectHandler):
