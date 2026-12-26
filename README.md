@@ -13,7 +13,7 @@ Suivi de thèse et d'article pour un service : écrire, relire, tenir les délai
 - **Calendrier** à rebours depuis la fin de la phase 2, avec alertes et marge estimée.
 - **Références** : import et synchronisation Zotero (lecture seule), contrôle de l'existence, des rétractations et des écarts chez Crossref. Avec un modèle local, la page « Ce que disent les articles cités » compare chaque phrase à l'article qu'elle cite (article entier s'il est en accès libre, sinon résumé) : autre sujet, ne le dit pas, pas vérifiable, soutient. Le passage montré est retrouvé mot pour mot dans l'article par le code, et une personne tranche.
 - **Statistiques** : on choisit une question sur un jeu de données, l'outil propose le test et dit pourquoi, puis calcule. Du calcul classique, jamais une IA. Voir [Statistiques](#statistiques).
-- **IA locale** : elle lit le guide de la faculté et propose délais et mise en forme, chaque règle avec sa phrase, vérifiée mot pour mot par le code. Une personne retient ou écarte ; l'usage est au journal. Elle n'écrit pas dans le manuscrit.
+- **IA** : un modèle du service, ou extérieur si on le choisit (voir [IA](#ia)). Elle lit le guide de la faculté et propose délais et mise en forme, chaque règle avec sa phrase, vérifiée mot pour mot par le code. Une personne retient ou écarte ; l'usage est au journal. Elle n'écrit pas dans le manuscrit.
 - **Permis d'imprimer** : le bouton s'ouvre quand toutes les conditions sont remplies.
 - **Export** Word, PDF et HTML : couverture, jury, sommaire, table des figures, table des tableaux et liste des abréviations se font seuls, avec les vrais numéros de page ; ou un dossier Markdown, images et références, lisible par pandoc et par « Nouveau manuscrit ».
 - **Partir d'un Word déjà commencé** : « Nouveau manuscrit » prend un `.docx`. Les titres de style « Titre 1 » donnent les parties. Les références viennent des champs Zotero ou Mendeley, dans le texte ou en notes de bas de page. Chaque légende rejoint sa figure ou son tableau, et « Figure 3 » dans le texte devient un renvoi. Une image rognée dans Word arrive rognée. Ce qui ne suit pas est listé dans « À faire », avec son texte.
@@ -76,7 +76,16 @@ Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien 
 `--auth-db auth.db`, facultatif : les administrateurs d'un autre site entrent avec leur mot de passe et leur TOTP, table `users(username, password, salt, role, active, totp_secret)`. Un administrateur peut jouer chaque rôle de la thèse fictive.
 `--racine-donnees /srv/donnees` : dossier où l'administrateur peut ouvrir des lectures à l'onglet Données.
 Le service écoute en local : mettre un proxy HTTPS devant.
-L'IA passe par la file de travaux Magos (`--magos URL --modele NOM`, routes `/jobs`), un serveur maison devant llama.cpp. Pour un autre serveur, `ia.envoyer` est la seule fonction à changer.
+
+### IA
+
+Un administrateur branche un modèle dans « Paramètres », « IA » : une adresse au format OpenAI, un nom de modèle et, s'il en faut une, une clé. « Enregistrer et essayer » vérifie qu'il retrouve une phrase en tête d'un texte de 25 000 signes.
+
+- **Un modèle du service** (Ollama, llama.cpp, vLLM) : rien ne sort. Il lui faut une fenêtre de 32 768 jetons ; Ollama en ouvre une plus petite sur une carte de moins de 24 Go, à régler avec `OLLAMA_CONTEXT_LENGTH=32768`. Un modèle de 3 milliards de paramètres s'est montré trop petit.
+- **Un modèle extérieur** (Mistral, OpenRouter, OpenAI…) : en `https://` seulement. Il reçoit les consignes qu'on lui donne à lire dans l'onglet « IA ». Les phrases d'un manuscrit n'y partent que si la personne qui l'écrit l'autorise, pour ce manuscrit et pour ce fournisseur. Les données, les images et les comptes n'y partent jamais. Le journal de l'IA garde le nom du modèle et du fournisseur.
+- **La clé** est dans `ia.json`, à côté de la base, lisible par le seul compte du service. Elle n'est ni dans la base, ni dans les exports, ne se relit pas à l'écran et ne suit pas si l'adresse change.
+
+Le client a été essayé avec llama.cpp ; les services extérieurs, d'après leur documentation seulement. `--magos URL --modele NOM` branche au lancement une file de travaux maison (routes `/jobs`) ; le réglage de la page passe devant.
 
 ## Ce qui sort de la machine
 

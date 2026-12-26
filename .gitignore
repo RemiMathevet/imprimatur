@@ -5,6 +5,7 @@ publis.json
 demo-prive/
 secret.key
 liaison.key
+ia.json*
 donnees/
 sauvegardes/
 __pycache__/

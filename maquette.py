@@ -101,7 +101,7 @@ def semer(con, fin=False):
                 con.execute("DELETE FROM " + s)
         limite = next(d for a in (0, 1) if (d := date(date.today().year + a, 10, 31)) - date.today() > timedelta(240)); visee = limite - timedelta(156)
         while visee.weekday() > 4: visee -= timedelta(1)
-        con.execute("INSERT INTO projets(id,titre,type,des,phase2_debut,limite,visee,demo,forme,pieces,permis) VALUES(1,?,?,?,?,?,?,1,'{}',?,NULL) ON CONFLICT(id) DO UPDATE SET titre=excluded.titre, limite=excluded.limite, visee=excluded.visee, forme='{}', pieces=excluded.pieces, permis=NULL, archive=NULL",
+        con.execute("INSERT INTO projets(id,titre,type,des,phase2_debut,limite,visee,demo,forme,pieces,permis) VALUES(1,?,?,?,?,?,?,1,'{}',?,NULL) ON CONFLICT(id) DO UPDATE SET titre=excluded.titre, limite=excluded.limite, visee=excluded.visee, forme='{}', pieces=excluded.pieces, permis=NULL, archive=NULL, ia_hors=NULL",
                     ("Reproductibilité du grade de la villite chronique sur lames numériques", "Thèse d'exercice", "Anatomie et cytologie pathologiques", date(limite.year - 3, 11, 1).isoformat(), limite.isoformat(), visee.isoformat(), json.dumps({"signe": J(1), "rapport": J(1)} if fin else {})))
         con.execute("UPDATE regles SET etat='proposée' WHERE guide IN (SELECT id FROM guides WHERE projet=1)")
         camille, modele, temoin = (con.execute("INSERT INTO membres(projet,nom,role) VALUES(1,?,?)", x).lastrowid for x in (("Camille Exemple", "interne"), ("Dr Dominique Modèle", "directeur"), ("Dr Alex Témoin", "relecteur")))

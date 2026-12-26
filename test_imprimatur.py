@@ -90,7 +90,7 @@ con.execute("UPDATE projets SET zotero=?", (json.dumps({"type": "groups", "id": 
 guide = "Au plus tard 4 semaines avant la soutenance, réunir les\npièces suivantes.\n\nInterligne de 1,5. La pagination est en chiffres arabes."
 brut = {"delais": [dict(libelle="Pièces", avant_soutenance=True, citation="Au plus tard 4 semaines avant la soutenance, réunir les pièces suivantes."), dict(libelle="Inventé", avant_soutenance=True, citation="Déposer 10 jours avant la soutenance.")],
         "forme": [dict(champ="interligne", valeur="1,5", libelle="i", citation="Interligne de 1,5"), dict(champ="interligne", valeur="2", libelle="i", citation="Interligne de 1,5"), dict(champ="pagination", valeur="arabes", libelle="p", citation="La pagination est en chiffres arabes.")]}
-G, ecartees = ia.lire_guide(guide, "", "", lambda *a: brut); assert ecartees == 2 and [(x["champ"], x["valeur"], x["jours"]) for x in G] == [(None, "", 28), ("interligne", "1.5", None), ("pagination", "arabe", None)], G
+G, ecartees = ia.lire_guide(guide, None, lambda *a: brut); assert ecartees == 2 and [(x["champ"], x["valeur"], x["jours"]) for x in G] == [(None, "", 28), ("interligne", "1.5", None), ("pagination", "arabe", None)], G
 assert ia.jours("un mois avant") == 30 and ia.jours("15 jours, puis 3 semaines") is None and ia.valide('bla {"delais": [{"libelle": 3}], "forme": [{"champ": "x"}]}') == {"delais": [], "forme": []}
 
 # permis : bouton fermé tant qu'il manque quelque chose, une seule demande ensuite, réservé à l'interne
@@ -186,7 +186,7 @@ for ge in ("these", "article"):
 con.execute("INSERT INTO versions(partie,n,texte,quand,note) VALUES((SELECT id FROM parties WHERE projet=1 AND titre='Discussion'),90,'Une IHC et une VEI.','2026-01-01','')"); con.commit(); h = I.lire("/p/1/sigles").get_data(as_text=True); assert "immunohistochimie</button>" in h and "immunohistochimie" not in I.lire("/p/1/export.html").get_data(as_text=True)
 
 # consignes tapées à la main, même très courtes
-assert ia.morceaux("Arial 11") == ["Arial 11"] and ia.morceaux("  ") == [] and [(r["champ"], r["valeur"]) for r in ia.lire_guide("Arial taille 11", "", "", lambda *_: {"delais": [], "forme": [dict(champ="police", valeur="Arial", libelle="", citation="Arial"), dict(champ="taille", valeur="11", libelle="", citation="taille 11"), dict(champ="marge", valeur="3", libelle="", citation="taille 11")]})[0]] == [("police", "Arial"), ("taille", "11")]
+assert ia.morceaux("Arial 11") == ["Arial 11"] and ia.morceaux("  ") == [] and [(r["champ"], r["valeur"]) for r in ia.lire_guide("Arial taille 11", None, lambda *_: {"delais": [], "forme": [dict(champ="police", valeur="Arial", libelle="", citation="Arial"), dict(champ="taille", valeur="11", libelle="", citation="taille 11"), dict(champ="marge", valeur="3", libelle="", citation="taille 11")]})[0]] == [("police", "Arial"), ("taille", "11")]
 
 # données : tableaux lus et figés, nominatif refusé, rien d'ouvert hors des dossiers déclarés, tableau du manuscrit tiré et surveillé
 import donnees as DN, openpyxl
@@ -366,10 +366,10 @@ r = X.lire("/static/polices/dm-sans-latin.woff2"); assert r.status_code == 200 a
 assert [s for s, _ in A.phrases("# T\n\nVu par Khong et al. [@k] et p. ex.\n**ici**. « Oui » dit-il. [@a; @b] Fin [@c].\n\n- puce [@e].\n- autre [@f; @fig:x]\n\n| 12 % [@g] | non |")] == ["Vu par Khong et al. [@k] et p. ex. **ici**.", "« Oui » dit-il [@a; @b].", "Fin [@c].", "- puce [@e].", "- autre [@f; @fig:x]", "| 12 % [@g] | non |"]
 assert [ia.couvert(x) for x in ("A 1 ⟦ICI⟧ et 2.", "Un tiers ⟦autre⟧⟦ICI⟧, et 624 ⟦autre⟧.", "Un 5 ⟦autre⟧, un 6 ⟦ICI⟧.")] == ["A 1 ⟦ICI⟧ et 2.", "Un tiers ", ", un 6 "]
 assert A.designer("**Le** taux [@a; @b] monte [@c].", "a") == "Le taux ⟦ICI⟧⟦autre⟧ monte ⟦autre⟧." and ia.nombres_absents("1 234 cas, p53, IL-6, 12,5 % (n = 40), p < 0,05", "1,234 cases, 12.5%, p<0.05, n=41") == ["40"]
-SOURCE = "Placental lesions were common. The low grade was found in 54 of 120 slides, and agreement was strong."; juge = lambda phrase="Le bas grade est fréquent ⟦ICI⟧.", **r: ia.juger(phrase, "", SOURCE, "", "", lambda c, t, *a: json.dumps(dict(passage="", raison="r", verdict="soutient") | r))
+SOURCE = "Placental lesions were common. The low grade was found in 54 of 120 slides, and agreement was strong."; juge = lambda phrase="Le bas grade est fréquent ⟦ICI⟧.", **r: ia.juger(phrase, "", SOURCE, None, lambda c, t, *a: json.dumps(dict(passage="", raison="r", verdict="soutient") | r))
 bon = "the low grade was found in 54 of 120 slides"; assert juge(passage=bon)["verdict"] == "soutient" and juge(passage=bon, verdict="ne soutient pas")["passage"] == bon
 assert juge(passage="The low grade was found in 90 of 120 slides") == dict(verdict="non vérifiable", passage="", raison="Le modèle n'a pas montré de passage exact de l'article.") and juge(verdict="ne soutient pas")["verdict"] == juge(passage="the low grade")["verdict"] == juge(verdict="peut-être")["verdict"] == juge(passage=None)["verdict"] == "non vérifiable"
-assert juge("Il est vu 55 fois sur 120 ⟦ICI⟧.", passage=bon)["raison"].startswith("Nombre absent du texte lu : 55.") and juge("Il est vu 54 fois ⟦ICI⟧.", passage=bon)["verdict"] == "soutient" == juge("Un tiers ⟦autre⟧⟦ICI⟧, et 624 ⟦autre⟧.", passage=bon)["verdict"] and ia.juger("x", "", SOURCE, "", "", lambda *a: "désolé")["verdict"] == "non vérifiable"
+assert juge("Il est vu 55 fois sur 120 ⟦ICI⟧.", passage=bon)["raison"].startswith("Nombre absent du texte lu : 55.") and juge("Il est vu 54 fois ⟦ICI⟧.", passage=bon)["verdict"] == "soutient" == juge("Un tiers ⟦autre⟧⟦ICI⟧, et 624 ⟦autre⟧.", passage=bon)["verdict"] and ia.juger("x", "", SOURCE, None, lambda *a: "désolé")["verdict"] == "non vérifiable"
 epmc = lambda doi="10.1/X", **k: lambda u: (200, {"resultList": {"result": [dict(doi="10.1/autre", abstractText="Autre article."), dict(doi=doi, title="Un titre", abstractText="<h4>But</h4>Un r&amp;d.") | k]}}); jats = b'<a><article><body><sec><title>R</title><p>Vu<xref ref-type="bibr">12</xref> ici.</p></sec></body></article></a>'; con.commit()
 def panne(u): raise OSError
 assert A.article(con, "10.1/x", lambda u: (503, None)) is None and A.article(con, "10.1/x", lambda u: (200, {})) is None and A.article(con, "10.1/z", epmc()) == ("", "") and un("SELECT count(*) FROM articles") == 0      # une panne n'est jamais un verdict
@@ -387,7 +387,49 @@ a = un("SELECT id FROM appuis WHERE cle='redline2007'"); I.poster("/p/1/appuis",
 assert f"{n} citations comparées" in I.lire("/p/1/ia").get_data(as_text=True); ia.juger = panne; con.execute("DELETE FROM appuis WHERE id=?", (a,)); con.commit(); assert "ne répond plus" in lire() and un("SELECT count(*) FROM appuis") == n - 1 and not A.EN_LECTURE
 vieux = un("SELECT phrase FROM appuis WHERE cle='khong2016' LIMIT 1"); con.execute("UPDATE versions SET texte=replace(texte,?,?)", (vieux[:20], "Autrement dit, " + vieux[:20])); con.commit(); h = I.lire("/p/1/appuis").get_data(as_text=True); assert f", {n - 2} lue" in h, h[:900]      # une phrase changée n'emprunte pas l'ancien verdict
 con.execute("UPDATE versions SET texte=replace(texte,'Autrement dit, ','')"); con.commit()
-ia.juger, A.lire_json, A.time.sleep = juger, lire_json, dors; A.app.config.update(MAGOS=None, MODELE=None)
+ia.juger = juger; A.app.config.update(MAGOS=None, MODELE=None)
+
+# un autre modèle, réglé dans Paramètres : un vrai petit serveur au format OpenAI, qui note ce qu'il reçoit
+CLE, recu, faux = "sk-essai-0123456789abcdef", [], {"mode": "bon"}
+class Faux(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def rendre(self, code, corps, **e): self.send_response(code); [self.send_header(k.replace("_", "-"), v) for k, v in e.items()]; self.send_header("Content-Length", str(len(corps))); self.end_headers(); self.wfile.write(corps)
+    def do_POST(self):
+        d = json.loads(self.rfile.read(int(self.headers["Content-Length"]))); recu.append((self.path, self.headers.get("Authorization"), d)); f = faux["mode"]; t = d["messages"][1]["content"]; dit = lambda x, **u: self.rendre(200, json.dumps({"choices": [{"message": {"content": x}}]} | u).encode())
+        p = "le poids moyen du placenta était de 471 grammes" if "471" in t else bon; r = json.dumps(dict(passage=p, raison="Il le dit.", verdict="soutient"))
+        if f == "bon": return dit("<think>{hum}</think>" + r, usage={"prompt_tokens": sum(len(x["content"]) for x in d["messages"]) // 4})
+        if f == "morceaux": return dit([{"type": "thinking", "thinking": "x"}, {"type": "text", "text": r}])
+        if f == "tiede": return self.rendre(400, b"{}") if "temperature" in d or "max_tokens" in d else dit(r)
+        if f == "coupe": return dit(r, usage={"prompt_tokens": 4096})
+        if f == "sourd": return dit(json.dumps(dict(passage="", raison="Rien.", verdict="non vérifiable")))
+        if f == "vide": return dit("")
+        if f == "boucle": return self.rendre(200, json.dumps({"choices": [{"finish_reason": "length", "message": {"content": ""}}]}).encode())
+        if f == "page": return self.rendre(200, b"<html>")
+        if f == "ailleurs": return self.rendre(302, b"", Location=f"http://127.0.0.1:{srv_.server_port}/vol/chat/completions")
+        if f == "presse" and len(recu) < 3: return self.rendre(429, b"{}", Retry_After="1")
+        if f == "presse": return dit(r)
+        self.rendre(f, json.dumps({"error": {"message": "Incorrect API key provided: " + CLE}}).encode())
+srv_ = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Faux); threading.Thread(target=srv_.serve_forever, daemon=True).start(); base_ = f"http://127.0.0.1:{srv_.server_port}"; secret = A.reglage_ia()
+def regle(**k): recu.clear(); return (r := I.poster("/parametres/ia", **({"acte": "garder", "adresse": base_, "modele": "grand", "cle": ""} | k))).status_code, r.get_data(as_text=True)
+cd_, h = regle(cle=CLE); assert cd_ == 200 and "retrouve la bonne phrase" in h and CLE not in h and "…cdef" in h and "dans le service" in h and recu[0][:2] == ("/v1/chat/completions", "Bearer " + CLE) and recu[0][2]["model"] == "grand" and len(recu) == 1, h[-3000:]
+assert secret.stat().st_mode & 0o777 == 0o600 and CLE not in "\n".join(con.iterdump()) and not any(CLE.encode() in I.lire(f"/p/1{u}").data for u in ("", "/ia", "/appuis", "/export.zip")) and CLE not in I.lire("/parametres").get_data(as_text=True)
+for mode, mot in dict(morceaux="retrouve la bonne phrase", tiede="retrouve la bonne phrase", coupe="4096 jetons", sourd="trop petit", boucle="à force de raisonner", vide="aucun texte", page="format OpenAI", ailleurs="renvoie ailleurs").items() | {401: "clé est refusée", 402: "crédit", 404: "introuvable", 422: "réglage", 429: "Trop de demandes", 500: "en panne (500)"}.items():
+    faux["mode"] = mode; cd_, h = regle(); assert cd_ == 200 and mot in h and CLE not in h and all(p == "/v1/chat/completions" for p, *_ in recu), (mode, h[-2500:])
+faux["mode"] = "presse"; recu.clear(); assert ia.envoyer("c", "t", A.modele_ia())[0] == "{" and len(recu) == 3; faux["mode"] = "bon"      # trop pressé : il attend, puis recommence
+for k, mot in ((dict(adresse="http://192.0.2.1.exemple.invalid/v1"), "mène nulle part"), (dict(adresse="ftp://x"), "Adresse à écrire"), (dict(adresse="http://a:b@127.0.0.1/v1"), "Adresse à écrire"), (dict(adresse="http://8.8.8.8/v1"), "https://"), (dict(modele=""), "nom du modèle"), (dict(cle="une clé"), "accents")): cd_, h = regle(**k); assert mot in h and "Rien n’a changé" in h and not recu and A.modele_ia()["cle"] == CLE, (k, h[-2500:])
+srv_2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Faux); threading.Thread(target=srv_2.serve_forever, daemon=True).start(); cd_, h = regle(adresse=f"http://127.0.0.1:{srv_2.server_port}/v1/chat/completions"); assert "n’a pas suivi" in h and recu[0][:2] == ("/v1/chat/completions", None) and not A.modele_ia()["cle"]      # la clé reste attachée à son adresse
+# dehors : les phrases ne partent qu'avec l'accord de la personne qui écrit, pour cet hôte-là
+vrai_dehors = ia.dehors; ia.dehors = lambda u: "modele.exemple"; con.execute("DELETE FROM appuis WHERE projet=1"); con.commit(); assert regle(cle=CLE)[0] == 200 and "https://" in regle()[1]      # http:// vers l'extérieur : refusé
+A.garder_modele(A.modele_ia() | {"url": base_ + "/v1", "cle": CLE, "hors": "modele.exemple"}); A.lire_json = lambda u: (200, {"resultList": {"result": [dict(doi=A.urllib.parse.unquote(u).split('"')[1], title="T", abstractText=SOURCE)]}}); recu.clear()
+h = I.lire("/p/1/appuis").get_data(as_text=True); assert "Autoriser l’envoi à modele.exemple" in h and "Faire lire" not in h and "Autoriser l’envoi" not in D.lire("/p/1/appuis").get_data(as_text=True) and I.poster("/p/1/appuis", acte="lire").status_code == 409 and not recu
+assert D.poster("/p/1/appuis", acte="autoriser", hote="modele.exemple").status_code == 403 and I.poster("/p/1/appuis", acte="autoriser", hote="autre.exemple").status_code == 409 and I.poster("/p/1/appuis", acte="autoriser", hote="modele.exemple").status_code == 302; h = I.lire("/p/1/appuis").get_data(as_text=True); assert "Faire lire" in h and "jetons envoyés à modele.exemple" in h and "autorisé par" in h
+h = lire(); n = un("SELECT count(*) FROM appuis WHERE projet=1"); assert n == len(recu) > 3 and un("SELECT modele FROM appuis WHERE projet=1 LIMIT 1") == "grand (chez modele.exemple)" and "chez modele.exemple" in h and (h := I.lire("/p/1/ia").get_data(as_text=True)) and "par grand (chez modele.exemple)." in h and "Ce texte partira chez modele.exemple" in h
+con.execute("DELETE FROM appuis WHERE projet=1"); con.commit(); recu.clear(); vraie = ia.juger; coupe_ = lambda: (k := A.ouvrir(A.app.config["DB"])).execute("UPDATE projets SET ia_hors=NULL WHERE id=1") and k.commit(); ia.juger = lambda *a: (vraie(*a), coupe_())[0]; assert "autorisation d’envoi a été retirée" in lire() and len(recu) == 1; ia.juger = vraie      # retirée en route : rien de plus ne part
+assert I.poster("/p/1/ia", acte="guide", texte="Arial taille 11").location.endswith("souci=dehors") and len(recu) == 1; ia.dehors = lambda u: "x.exemple"; A.garder_modele(A.modele_ia() | {"hors": None})
+try: ia.envoyer("c", "t", A.modele_ia()); raise SystemExit("une adresse interne passée dehors ne doit rien recevoir")
+except ia.Panne: assert len(recu) == 1
+secret.write_text("{abîmé"); assert A.modele_ia() is None and I.lire("/parametres").status_code == I.lire("/p/1/ia").status_code == 200 and I.poster("/parametres/ia", acte="retirer").status_code == 302 and not secret.exists() and "Aucun modèle" in I.lire("/parametres").get_data(as_text=True)
+ia.dehors = vrai_dehors; srv_.shutdown(); srv_2.shutdown(); A.lire_json, A.time.sleep = lire_json, dors
 
 dd = d / "demo"; (dd / "visites").mkdir(parents=True); m = A.ouvrir(dd / "demo.db"); maquette.semer(m); maquette.guide(m); m.close(); A.app.config.update(DB=str(dd / "demo.db"), VISITES=str(dd / "visites"), MAGOS=None); A.app.config["PORTE"].echecs.clear()
 z = A.app.test_client(); assert entrer(z, "soffoet", "soffoet").status_code == 303 and z.get("/").status_code == 200 and entrer(A.app.test_client(), "chef", "chef", code(OTP, 1)).status_code == 401
@@ -413,7 +455,7 @@ k.post("/deconnexion", headers={"Origin": "http://localhost"}); entrer(k, "soffo
 
 # régressions audit : plages géantes, IA sans JSON, URL sans utilisateur mais avec mot de passe, remplacement + nettoyage, multi-hôtes, IP hors boucle locale, permis.docx sur article
 assert importer.lire("# Intro\n\nVoir [1-999999999].\n\n# References\n\n1. A. T. 2020.", cle_libre=lambda c, p: "r1")["parties"] == [("Intro", "Voir [1-999999999].")]
-try: ia.lire_guide("Règle. " * 9, "", "", lambda m, *_: ia.valide("Aucune règle trouvée.")); raise SystemExit("un passage du guide non lu doit se voir")
+try: ia.lire_guide("Règle. " * 9, None, lambda m, *_: ia.valide("Aucune règle trouvée.")); raise SystemExit("un passage du guide non lu doit se voir")
 except ValueError: pass      # la fiche affiche « échec de la lecture » : jamais « lu » avec un trou dedans
 import donnees as DN_
 assert not any(DN_.adresse_permise(u, ["http://h:1/a"]) for u in ("http://:secret@h:1/a/x.csv", "http://h:1/a/%25252e%25252e/b", "http://h:1/a/..\\b"))

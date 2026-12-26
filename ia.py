@@ -1,5 +1,7 @@
-"""Lecture d'un guide du thésard par un modèle local (API compatible OpenAI). Le modèle CITE ; le code vérifie la citation mot pour mot et calcule les jours ; un humain retient ou écarte."""
-import json, re, subprocess, unicodedata, urllib.request
+"""Lecture d'un guide du thésard et des articles cités par un modèle : celui du service (Magos, Ollama, llama.cpp…) ou, si l'administrateur le règle, un modèle extérieur au format OpenAI. Le modèle CITE ; le code vérifie la citation mot pour mot et calcule les jours ; un humain retient ou écarte."""
+import http.client, ipaddress, json, re, socket, subprocess, time, unicodedata, urllib.error, urllib.parse, urllib.request
+
+from donnees import SansDetour
 
 INDICES = re.compile(r"semaine|jours?\b|mois\b|délai|avant la soutenance|police|interligne|marge|justifi|recto|taille|lignes maximum|mots.?cl[ée]s|pagination|vancouver", re.I)
 NOMBRES = {k: i + 1 for i, k in enumerate("un deux trois quatre cinq six sept huit neuf dix".split())} | {"une": 1, "quinze": 15}
@@ -37,19 +39,91 @@ def morceaux(texte, taille=7000):
     return [m for m in out if m.strip()]
 
 
-def envoyer(consigne, texte, url, modele):
+class Panne(Exception):
+    """Ce qui cloche avec le modèle, à montrer tel quel : ni clé, ni réponse brute du serveur."""
+
+
+# Un modèle, partout ici : dict(genre « magos » ou « openai », url, modele, cle, hors), hors = le nom à montrer s'il reçoit le texte hors du réseau interne, None sinon.
+def envoyer(consigne, texte, m): return (magos if m["genre"] == "magos" else compatible)(consigne, texte, m, m.get("attente", 600))
+
+
+def magos(consigne, texte, m, attente):
     """Un travail dans la file de Magos ; « cas » = ne quitte jamais la machine."""
     def appel(chemin, corps=None):
-        with urllib.request.urlopen(urllib.request.Request(url + chemin, json.dumps(corps).encode() if corps else None, {"Content-Type": "application/json"}), timeout=620) as r:
+        with urllib.request.urlopen(urllib.request.Request(m["url"] + chemin, json.dumps(corps).encode() if corps else None, {"Content-Type": "application/json"}), timeout=attente + 20) as r:
             return json.load(r)
-    j = appel("/jobs", {"model": modele, "system": consigne, "prompt": texte, "options": {"temperature": 0, "num_predict": 4000}, "timeout_s": 600, "keep_alive": "60s", "client_id": "imprimatur", "sensibilite": "cas"})
-    r = appel(f"/jobs/{j['uuid']}/wait?timeout=600")
+    j = appel("/jobs", {"model": m["modele"], "system": consigne, "prompt": texte, "options": {"temperature": 0, "num_predict": 4000}, "timeout_s": attente, "keep_alive": "60s", "client_id": "imprimatur", "sensibilite": "cas"})
+    r = appel(f"/jobs/{j['uuid']}/wait?timeout={attente}")
     if r["status"] != "done":
         raise RuntimeError("Magos : " + r["status"])
     return r["response"]
 
 
-def demander(extrait, url, modele): return valide(envoyer(CONSIGNE, extrait, url, modele))
+def dehors(url):
+    """Le nom de l'hôte si une seule de ses adresses sort du réseau interne, None sinon."""
+    h = urllib.parse.urlparse(url).hostname
+    try: A = [ipaddress.ip_address(x[4][0].split("%")[0]) for x in socket.getaddrinfo(h, None)]
+    except (OSError, ValueError): raise Panne(f"« {h} » ne mène nulle part : vérifie l'adresse.") from None
+    return None if all(a.is_private or a.is_loopback for a in A) else h
+
+
+REFUS = {401: "La clé est refusée.", 403: "La clé est refusée, ou ce modèle ne lui est pas ouvert.", 402: "Il n'y a plus de crédit.", 404: "Adresse ou modèle introuvable.", 400: "La demande est refusée : modèle inconnu, ou texte trop long pour lui.", 413: "Le texte est trop long pour ce modèle.", 422: "La demande est refusée : modèle inconnu, ou réglage qu'il n'accepte pas.", 429: "Trop de demandes, ou plus de crédit."}
+
+
+def compatible(consigne, texte, m, attente):
+    """Le format OpenAI, que parlent Ollama, llama.cpp, vLLM, Mistral, OpenRouter… Aucune redirection suivie : elle emporterait la clé et le texte."""
+    if not m["hors"] and dehors(m["url"]): raise Panne("L'adresse du modèle ne mène plus au réseau interne : rien n'est parti. L'administrateur doit la régler à nouveau.")
+    corps = {"model": m["modele"], "messages": [{"role": "system", "content": consigne}, {"role": "user", "content": texte}], "temperature": 0, "max_tokens": 8000}      # le plafond arrête un modèle qui raisonne en boucle
+    entetes = {"Content-Type": "application/json", "User-Agent": "imprimatur/0.1"} | ({"Authorization": "Bearer " + m["cle"]} if m["cle"] else {})
+    for tour in range(5):
+        try:
+            with urllib.request.build_opener(SansDetour).open(urllib.request.Request(m["url"] + "/chat/completions", json.dumps(corps).encode(), entetes), timeout=attente) as r: d = json.loads(r.read(20 << 20)); break
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 422) and "temperature" in corps: del corps["temperature"], corps["max_tokens"]; continue      # certains modèles d'OpenAI refusent l'un ou l'autre
+            if e.code in (429, 503) and tour < 3 and attente >= 600: time.sleep(min(int(x) if (x := e.headers.get("Retry-After") or "").isdigit() else 5 * 2 ** tour, 60)); continue
+            raise Panne(REFUS.get(e.code) or ("L'adresse renvoie ailleurs : donne l'adresse finale." if e.code < 400 else f"Le serveur du modèle est en panne ({e.code}).")) from None
+        except ValueError: raise Panne("Ce serveur répond, mais pas au format OpenAI : l'adresse finit souvent par /v1.") from None
+        except (OSError, http.client.HTTPException): raise Panne("Le serveur du modèle ne répond pas.") from None
+    try: c = d["choices"][0]; t = c["message"]["content"]; t = "".join(x.get("text") or "" for x in t if isinstance(x, dict)) if isinstance(t, list) else t
+    except (KeyError, IndexError, TypeError): raise Panne("Le modèle n'a rendu aucun texte.") from None
+    if c.get("finish_reason") == "length": raise Panne("Le modèle s'est arrêté au milieu de sa réponse, souvent à force de raisonner : coupe son raisonnement, ou prends-en un qui répond directement.")
+    if not isinstance(t, str) or not t.strip(): raise Panne("Le modèle n'a rendu aucun texte.")
+    lus = u.get("prompt_tokens") if isinstance(u := d.get("usage"), dict) else None      # Ollama coupe sans le dire ce qui dépasse sa fenêtre ; un jeton fait moins de 6 signes. Un compte minuscule est celui d'un texte déjà en mémoire
+    if isinstance(lus, int) and 1000 < lus and lus * 6 < len(consigne) + len(texte): raise Panne(f"Le modèle n'a lu qu'une partie du texte, {lus} jetons : {FENETRE}")
+    return re.sub(r"(?s)^.*</think>", "", t)
+
+
+FENETRE = "sa fenêtre est trop courte, il en faut 32 768. Avec Ollama : OLLAMA_CONTEXT_LENGTH=32768."
+
+
+def regler(adresse, modele, cle, relais, avant=None):
+    """Le réglage tapé par l'administrateur, vérifié. Une clé gardée ne part jamais vers une autre adresse que celle pour laquelle elle a été donnée."""
+    url = re.sub(r"(/chat/completions)?/*$", "", adresse.strip())
+    try: u = urllib.parse.urlparse(url); ici = (u.scheme, u.hostname, u.port)
+    except ValueError: raise Panne("Adresse illisible.") from None
+    if u.scheme not in ("http", "https") or not u.hostname or "@" in u.netloc or u.query or u.fragment or not url.isascii() or re.search(r"\s", url): raise Panne("Adresse à écrire comme https://api.exemple.org/v1, sans identifiant.")
+    if not u.path: url += "/v1"
+    if not modele or len(modele) > 120: raise Panne("Il manque le nom du modèle.")
+    if not re.fullmatch(r"[\x21-\x7e]{0,500}", cle := cle.strip()): raise Panne("Cette clé contient des espaces ou des accents : recopie-la.")
+    hors = dehors(url)
+    if hors and u.scheme != "https": raise Panne("Une adresse extérieure doit commencer par https:// : sinon la clé et le texte circulent en clair.")
+    a = urllib.parse.urlparse(avant["url"]) if avant and avant["genre"] == "openai" else None
+    if not cle and a and (a.scheme, a.hostname, a.port) == ici: cle = avant["cle"]
+    return dict(genre="openai", url=url, modele=modele, cle=cle, hors=hors or (f"{u.netloc}, qui transmet ailleurs" if relais else None))
+
+
+def essayer(m):
+    """(bon, ce qu'il faut en dire). Un article inventé, dont la phrase utile est tout au début : une fenêtre trop courte la perd."""
+    source = "Dans cette série inventée, le poids moyen du placenta était de 471 grammes. " + " ".join(f"Le paragraphe {i} décrit la salle {i * 7}, où personne n'a rien mesuré." for i in range(1, 380)); t = time.time()
+    try: v = juger("Le poids moyen du placenta était de 471 grammes ⟦ICI⟧.", "", source, m | {"attente": 80})
+    except Panne as e: return False, str(e)
+    except Exception as e: return False, f"Le modèle ne répond pas ({type(e).__name__})."
+    dit = f"{time.time() - t:.1f} s".replace(".", ",")
+    if v["verdict"] == "soutient": return True, f"Il répond en {dit} et retrouve la bonne phrase dans un texte de {len(source) // 1000} 000 signes."
+    return False, f"Il répond en {dit}, mais n'a pas retrouvé une phrase écrite en tête d'un texte de {len(source) // 1000} 000 signes. Ce modèle est sans doute trop petit ; sinon, {FENETRE}"
+
+
+def demander(extrait, m): return valide(envoyer(CONSIGNE, extrait, m))
 
 
 def valide(t):
@@ -78,10 +152,10 @@ def trier(brut, source):
     return out, ecartees
 
 
-def lire_guide(texte, url, modele, demander=demander):
+def lire_guide(texte, m, demander=demander):
     brut = {"delais": [], "forme": []}
-    for m in morceaux(texte):
-        r = demander(m, url, modele); brut["delais"] += r["delais"]; brut["forme"] += r["forme"]
+    for x in morceaux(texte):
+        r = demander(x, m); brut["delais"] += r["delais"]; brut["forme"] += r["forme"]
     return trier(brut, texte)
 
 
@@ -114,13 +188,13 @@ def nombres_absents(phrase, source):
     return [x for x in re.findall(r"(?<![\w.,-])" + NOMBRE + r"(?![\w-])", phrase) if not ecritures(x) & S]
 
 
-def juger(phrase, contexte, source, url, modele, envoyer=envoyer):
+def juger(phrase, contexte, source, m, envoyer=envoyer):
     """dict(verdict, passage, raison). Sans passage retrouvé mot pour mot dans l'article, le verdict est « non vérifiable », quoi que dise le modèle."""
-    source = source[:LU_MAX]; r = envoyer(CONSIGNE_APPUI, f"TEXTE LU :\n{source}\n\nCE QUI PRÉCÈDE LA PHRASE :\n{contexte or '(rien)'}\n\nPHRASE :\n{phrase}", url, modele)      # l'article d'abord : relu une fois pour toutes ses phrases
-    try: d = json.loads(r[r.index("{"):r.rindex("}") + 1]); v, p, m = (re.sub(r"\s+", " ", d[k]).strip() for k in ("verdict", "passage", "raison"))
+    source = source[:LU_MAX]; r = envoyer(CONSIGNE_APPUI, f"TEXTE LU :\n{source}\n\nCE QUI PRÉCÈDE LA PHRASE :\n{contexte or '(rien)'}\n\nPHRASE :\n{phrase}", m)      # l'article d'abord : relu une fois pour toutes ses phrases
+    try: d = json.loads(r[r.index("{"):r.rindex("}") + 1]); v, p, dit = (re.sub(r"\s+", " ", d[k]).strip() for k in ("verdict", "passage", "raison"))
     except (ValueError, KeyError, TypeError): return dict(verdict="non vérifiable", passage="", raison="Réponse du modèle illisible.")
     if v not in VERDICTS: return dict(verdict="non vérifiable", passage="", raison="Réponse du modèle illisible.")
     vrai = len(plat(p).split()) >= 4 and f" {plat(p)} " in f" {plat(source)} "
     if v in ("soutient", "ne soutient pas") and not vrai: return dict(verdict="non vérifiable", passage="", raison="Le modèle n'a pas montré de passage exact de l'article.")
-    if v == "soutient" and (N := nombres_absents(couvert(phrase), source)): v, m = "non vérifiable", f"Nombre absent du texte lu : {', '.join(N)}. {m}"
-    return dict(verdict=v, passage=p[:900] if vrai else "", raison=m[:400])
+    if v == "soutient" and (N := nombres_absents(couvert(phrase), source)): v, dit = "non vérifiable", f"Nombre absent du texte lu : {', '.join(N)}. {dit}"
+    return dict(verdict=v, passage=p[:900] if vrai else "", raison=dit[:400])

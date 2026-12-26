@@ -57,8 +57,8 @@ CREATE TABLE IF NOT EXISTS analyses(id INTEGER PRIMARY KEY, projet INTEGER NOT N
 CREATE TABLE IF NOT EXISTS guides(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT, texte TEXT, quand TEXT, etat TEXT, modele TEXT, ecartees INTEGER);
 CREATE TABLE IF NOT EXISTS regles(id INTEGER PRIMARY KEY, guide INTEGER NOT NULL REFERENCES guides, genre TEXT, champ TEXT, valeur TEXT, libelle TEXT, jours INTEGER, citation TEXT, etat TEXT NOT NULL DEFAULT 'proposée');
 """
-VERSION, AJOUTS = 9, ["images ADD source TEXT", "destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
-                      "images ADD um_px REAL", "membres ADD lecture INTEGER DEFAULT 0", "images ADD recette TEXT", "images ADD stat INTEGER"]
+VERSION, AJOUTS = 10, ["images ADD source TEXT", "destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
+                      "images ADD um_px REAL", "membres ADD lecture INTEGER DEFAULT 0", "images ADD recette TEXT", "images ADD stat INTEGER", "projets ADD ia_hors TEXT"]
 AVIS = {"valide": "validé", "reprendre": "à reprendre", "avis": "simple avis"}
 # ponytail: jours restants supposés par état, parties faites l'une après l'autre ; à remplacer par l'estimation de l'interne si l'alerte sonne trop ou trop peu
 RESTE = {"à écrire": 30, "en cours": 20, "à reprendre": 14, "en relecture": 14, "à relire": 14, "validée": 0}
@@ -85,6 +85,32 @@ JURY_MIN, JURY_TITULAIRES, RESUME_LIGNES = 4, 3, 15       # guide de Besançon ;
 
 
 # ---------- base, comptes, droits ----------
+def reglage_ia(): return Path(app.config["DB"]).with_name("ia.json")      # à part de la base : la clé n'est ni dans ses copies, ni dans les exports
+
+
+def modele_ia():
+    """Le modèle en service : celui réglé dans Paramètres, sinon celui du lancement, sinon None. Ce dictionnaire porte la clé : une page n'en reçoit que montrable()."""
+    if app.config["VISITES"]: return None
+    try: m = json.loads(reglage_ia().read_text())
+    except FileNotFoundError: m = app.config["MAGOS"] and dict(genre="magos", url=app.config["MAGOS"], modele=app.config["MODELE"], cle="", hors=None)
+    except (ValueError, OSError): m = None      # réglage abîmé : coupée, et à refaire dans Paramètres
+    return m and m | {"nom": m["modele"] + (f" (chez {m['hors']})" if m["hors"] else "")}
+
+
+def garder_modele(m):
+    f = reglage_ia(); t = f.with_name("ia.json.neuf"); t.unlink(missing_ok=True)
+    with open(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as s: json.dump({k: m[k] for k in ("genre", "url", "modele", "cle", "hors")}, s, ensure_ascii=False)
+    os.replace(t, f)
+
+
+def montrable(m): return m and {k: m[k] for k in ("genre", "url", "modele", "hors", "nom")} | {"cle": f"…{m['cle'][-4:]}" if len(m["cle"]) >= 16 else "gardée" if m["cle"] else ""}
+
+
+def envoi_permis(p, m):
+    """Les phrases d'un manuscrit ne sortent que si la personne qui l'écrit l'a permis, et vers cet hôte-là seulement."""
+    return not m["hors"] or json.loads(p["ia_hors"] or "{}").get("hote") == m["hors"]
+
+
 def bd():
     if "con" not in g:
         g.con = ouvrir(base())
@@ -212,7 +238,7 @@ def ouvrir_visite():
             for _, vieux in sorted(vieux_):
                 if len([*R.iterdir()]) < 150 and shutil.disk_usage(R).free > 100 << 20: break
                 shutil.rmtree(vieux, ignore_errors=True)
-            g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key"]); d = R / c
+            g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key", "ia.json"]); d = R / c
     try: os.utime(d)
     except FileNotFoundError: pass
     g.visite = str(d / D.name)
@@ -1003,38 +1029,45 @@ def article(con, doi, lire=None, octets=None):
     return lu, texte
 
 
-def lire_articles(db, pid, X):
+def lire_articles(db, pid, X, m):
     """Un article à la fois, toutes ses phrases à la suite. Chaque verdict est gardé dès qu'il est rendu : arrêtée, la lecture reprend où elle en était."""
     con = ouvrir(db); lus = {}
     try:
         for c in sorted(X, key=lambda c: c["doi"]):
+            if not envoi_permis(con.execute("SELECT ia_hors FROM projets WHERE id=?", (pid,)).fetchone(), m): PANNES[pid] = "L’autorisation d’envoi a été retirée : la lecture s’est arrêtée. Ce qui est lu est gardé."; break
             if c["doi"] not in lus: lus = {c["doi"]: article(con, c["doi"])}; time.sleep(.4)
             if lus[c["doi"]] is None: PANNES[pid] = "Europe PMC ne répond pas pour certains articles. Relance plus tard : rien n’est perdu."; continue
             lu, texte = lus[c["doi"]]
-            v = ia.juger(designer(c["phrase"], c["cle"]), designer(c["avant"], ""), texte, app.config["MAGOS"], app.config["MODELE"]) if texte else dict(verdict="non vérifiable", passage="", raison="Ni résumé ni article libre chez Europe PMC.")
-            with con: con.execute("INSERT OR IGNORE INTO appuis(projet,cle,doi,phrase,verdict,passage,raison,lu,modele,quand) VALUES(?,?,?,?,?,?,?,?,?,?)", (pid, c["cle"], c["doi"], c["phrase"], v["verdict"], v["passage"], v["raison"], lu, app.config["MODELE"] if texte else None, maintenant()))
-    except Exception as e: app.logger.warning("lecture des articles arrêtée : %s", type(e).__name__); PANNES[pid] = "Le modèle local ne répond plus. Relance plus tard : ce qui est lu est gardé."
+            v = ia.juger(designer(c["phrase"], c["cle"]), designer(c["avant"], ""), texte, m) if texte else dict(verdict="non vérifiable", passage="", raison="Ni résumé ni article libre chez Europe PMC.")
+            with con: con.execute("INSERT OR IGNORE INTO appuis(projet,cle,doi,phrase,verdict,passage,raison,lu,modele,quand) VALUES(?,?,?,?,?,?,?,?,?,?)", (pid, c["cle"], c["doi"], c["phrase"], v["verdict"], v["passage"], v["raison"], lu, m["nom"] if texte else None, maintenant()))
+    except ia.Panne as e: PANNES[pid] = f"{e} La lecture s’est arrêtée ; ce qui est lu est gardé."
+    except Exception as e: app.logger.warning("lecture des articles arrêtée : %s", type(e).__name__); PANNES[pid] = "Le modèle ne répond plus. Relance plus tard : ce qui est lu est gardé."
     finally: con.close(); EN_LECTURE.discard(pid)
 
 
 @app.route("/p/<int:pid>/appuis")
 def voir_appuis(pid):
-    projet(pid, "interne", "directeur", "relecteur"); num = numeros(pid); C = couples(pid)
+    p = projet(pid, "interne", "directeur", "relecteur"); num = numeros(pid); C = couples(pid); m = modele_ia()
     for c in C:
         c["num"] = num.get(c["cle"]); c["html"] = Markup(CITE.sub(lambda m: m[1] + " ".join(f"<b>[{num[k]}]</b>" if k == c["cle"] else f"[{num[k]}]" for k in (x.strip()[1:] for x in m[2].split(";")) if k in num), str(escape(re.sub(r"\*+", "", c["phrase"])))))
     L = [c for c in C if c["appui"]]; ouverts = [c for c in L if not c["appui"]["decision"]]
     return page("appuis.html", "references", groupes=[(v, [c for c in ouverts if c["appui"]["verdict"] == v]) for v in ia.VERDICTS], tranches=[c for c in L if c["appui"]["decision"]], attente=sum(bool(c["doi"]) and not c["appui"] for c in C), total=len(C), lus=len(L),
-                sans=sorted({(c["num"], c["cle"]) for c in C if not c["doi"]}), actif=bool(app.config["MAGOS"]), modele=app.config["MODELE"], encours=pid in EN_LECTURE, panne=PANNES.get(pid))
+                sans=sorted({(c["num"], c["cle"]) for c in C if not c["doi"]}), M=montrable(m), permis=bool(m) and envoi_permis(p, m), accord=json.loads(p["ia_hors"] or "null"), jetons=ia.LU_MAX // 4, encours=pid in EN_LECTURE, panne=PANNES.get(pid))
 
 
 @app.post("/p/<int:pid>/appuis")
 def regler_appuis(pid):
-    projet(pid, "interne", "directeur"); ici = f"/p/{pid}/appuis"
+    p = projet(pid, "interne", "directeur"); ici = f"/p/{pid}/appuis"; m = modele_ia()
+    if champ("acte") == "autoriser":            # seule la personne qui écrit ; l'hôte est celui qu'elle a lu à l'écran
+        if g.m["role"] != "interne": abort(403)
+        if not m or not m["hors"] or champ("hote") != m["hors"]: abort(409)
+        ecrire("UPDATE projets SET ia_hors=? WHERE id=?", json.dumps({"hote": m["hors"], "par": g.m["nom"], "quand": maintenant()}, ensure_ascii=False), pid); return redirect(ici)
+    if champ("acte") == "retirer": ecrire("UPDATE projets SET ia_hors=NULL WHERE id=?", pid); return redirect(ici)
     if champ("acte") == "lire":
-        if not app.config["MAGOS"]: abort(409)
+        if not m or not envoi_permis(p, m): abort(409)
         X = [c for c in couples(pid) if c["doi"] and not c["appui"]]
         if X and pid not in EN_LECTURE:
-            EN_LECTURE.add(pid); PANNES.pop(pid, None); threading.Thread(target=lire_articles, args=(base(), pid, X), daemon=True).start()
+            EN_LECTURE.add(pid); PANNES.pop(pid, None); threading.Thread(target=lire_articles, args=(base(), pid, X, m), daemon=True).start()
         return redirect(ici)
     i, d = request.form.get("appui", 0, int), champ("decision")
     if d not in ("bonne", "à revoir", ""): abort(400)
@@ -1944,9 +1977,26 @@ def parametres():
 def page_parametres(**k):
     c = app.config
     if not g.admin or c["VISITES"]: return libre("parametres.html", de=venu(), serveur=None, AFFICHAGE=AFFICHAGE)
-    serveur = [("Connexion", "mot de passe seul" if c["SANS_TOTP"] else "mot de passe et code"), ("IA locale", c["MODELE"] if c["MAGOS"] else "coupée"), ("Mails", "vers une seule adresse d’essai" if c["MAIL_SCRIPT"] and c["MAIL_A"] else "écrits au journal, jamais envoyés"),
+    serveur = [("Connexion", "mot de passe seul" if c["SANS_TOTP"] else "mot de passe et code"), ("Mails", "vers une seule adresse d’essai" if c["MAIL_SCRIPT"] and c["MAIL_A"] else "écrits au journal, jamais envoyés"),
                ("Visionneuse Ocularium", c["OCULARIUM"] or "non reliée"), ("Dossiers que je peux ouvrir en lecture", c["RACINES_DONNEES"]), ("Dossiers où je peux déposer", c["RACINES"])]
-    return libre("parametres.html", **dict(dict(F={}, souci=None, lien=None), **k), de=venu(), serveur=serveur, AFFICHAGE=AFFICHAGE, C=liste_comptes(), racines=c["RACINES"], lectures=c["RACINES_DONNEES"], D=[d | {"ouvert": ouvert(d)} for d in q("SELECT * FROM destinations ORDER BY nom")])
+    return libre("parametres.html", **dict(dict(F={}, souci=None, lien=None, FI={}, souci_ia=None, essai=None), **k), M=montrable(modele_ia()), ia_ici=reglage_ia().exists(), lance=c["MODELE"] if c["MAGOS"] else None, de=venu(), serveur=serveur, AFFICHAGE=AFFICHAGE, C=liste_comptes(), racines=c["RACINES"], lectures=c["RACINES_DONNEES"], D=[d | {"ouvert": ouvert(d)} for d in q("SELECT * FROM destinations ORDER BY nom")])
+
+
+@app.post("/parametres/ia")
+def regler_modele():
+    """Le modèle dont se sert Imprimatur, essayé aussitôt. La clé s'écrit, ne se relit jamais."""
+    if not g.admin or app.config["VISITES"]: abort(403)
+    acte, m, plus = champ("acte"), modele_ia(), ""
+    if acte == "retirer": reglage_ia().unlink(missing_ok=True); return vers("ia")
+    if acte == "garder":
+        avant = m
+        try: m = ia.regler(champ("adresse"), champ("modele"), request.form.get("cle", ""), champ("relais") == "oui", avant)
+        except ia.Panne as e: return page_parametres(souci_ia=str(e), FI={k: champ(k) for k in ("adresse", "modele", "relais")})
+        if avant and avant["cle"] and not m["cle"]: plus = " La clé de l’ancienne adresse n’a pas suivi : donne la nouvelle s’il en faut une."
+        garder_modele(m); m = modele_ia()
+    elif acte != "essayer": abort(400)
+    elif not m: abort(409)
+    bon, dit = ia.essayer(m); return page_parametres(essai=(bon, dit + plus))
 
 
 @app.route("/destinations", methods=["GET", "POST"])
@@ -2049,15 +2099,15 @@ def dossier(pid):
 
 
 # --- IA : lecture du guide de la faculté, journal
-def _lire_guide(db, gid, texte):
+def _lire_guide(db, gid, texte, m):
     con = ouvrir(db)
     try:
-        R, n = ia.lire_guide(texte, app.config["MAGOS"], app.config["MODELE"])
+        R, n = ia.lire_guide(texte, m)
         with con:
             con.executemany("INSERT INTO regles(guide,genre,champ,valeur,libelle,jours,citation) VALUES(?,?,?,?,?,?,?)", [(gid, r["genre"], r["champ"], r["valeur"], r["libelle"], r["jours"], r["citation"]) for r in R])
             con.execute("UPDATE guides SET etat='lu', ecartees=? WHERE id=?", (n, gid))
     except Exception as e:
-        with con: con.execute("UPDATE guides SET etat=? WHERE id=?", (f"échec de la lecture ({type(e).__name__})", gid))
+        with con: con.execute("UPDATE guides SET etat=? WHERE id=?", (f"échec de la lecture : {e}" if isinstance(e, ia.Panne) else f"échec de la lecture ({type(e).__name__})", gid))
     finally: con.close()
 
 
@@ -2067,22 +2117,24 @@ def page_ia(pid):
     for x in G:
         x["R"] = q("SELECT * FROM regles WHERE guide=? ORDER BY genre, id", x["id"])
         for r in x["R"]: r["deja"] = deja.get(r["jours"]) if r["genre"] == "délai" else None
-    return page("ia.html", "ia", G=G, forme=FORME | json.loads(p["forme"]), actif=bool(app.config["MAGOS"]), modele=app.config["MODELE"], encours=any(x["etat"] == "lecture en cours" for x in G), citations=q("SELECT modele, count(*) n, sum(decision IS NOT NULL) tranchees, max(quand) quand FROM appuis WHERE projet=? AND modele IS NOT NULL GROUP BY modele", pid), souci=request.args.get("souci"))
+    return page("ia.html", "ia", G=G, forme=FORME | json.loads(p["forme"]), M=montrable(modele_ia()), encours=any(x["etat"] == "lecture en cours" for x in G), citations=q("SELECT modele, count(*) n, sum(decision IS NOT NULL) tranchees, max(quand) quand FROM appuis WHERE projet=? AND modele IS NOT NULL GROUP BY modele", pid), souci=request.args.get("souci"))
 
 
 @app.post("/p/<int:pid>/ia")
 def regler_ia(pid):
     p = projet(pid, "interne", "directeur"); acte = champ("acte"); ici = f"/p/{pid}/ia"
     if acte == "guide":
-        if not app.config["MAGOS"] or un("SELECT 1 FROM guides WHERE projet=? AND etat='lecture en cours'", pid): abort(409)
+        m = modele_ia()
+        if not m or un("SELECT 1 FROM guides WHERE projet=? AND etat='lecture en cours'", pid): abort(409)
+        if champ("hote") != (m["hors"] or ""): return redirect(ici + "?souci=dehors")      # le modèle a changé d'endroit depuis l'affichage : rien ne part sans l'avoir dit
         f = request.files.get("fichier"); nomf, texte = "consignes collées", request.form.get("texte", "")
         if f and f.filename:
             nomf = Path(f.filename).name[:120]; octets = f.read()
             try: texte = ia.texte_pdf(octets) if octets[:5] == b"%PDF-" else octets.decode("utf-8")
             except Exception: return redirect(ici + "?souci=fichier")
         if not re.search(r"\w", texte): return redirect(ici + "?souci=vide")
-        i = ecrire("INSERT INTO guides(projet,nom,texte,quand,etat,modele) VALUES(?,?,?,?,?,?)", pid, nomf, texte[:400000], maintenant(), "lecture en cours", app.config["MODELE"])
-        threading.Thread(target=_lire_guide, args=(base(), i, texte[:400000]), daemon=True).start()
+        i = ecrire("INSERT INTO guides(projet,nom,texte,quand,etat,modele) VALUES(?,?,?,?,?,?)", pid, nomf, texte[:400000], maintenant(), "lecture en cours", m["nom"])
+        threading.Thread(target=_lire_guide, args=(base(), i, texte[:400000], m), daemon=True).start()
     elif acte in ("retenir", "ecarter"):
         r = un("SELECT r.*, gu.nom FROM regles r JOIN guides gu ON gu.id=r.guide WHERE r.id=? AND gu.projet=?", request.form.get("regle", 0, int), pid) or abort(404)
         if r["etat"] != "proposée": abort(409)
