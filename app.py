@@ -174,12 +174,13 @@ def _auth():
 def ouvrir_visite():
     """Chaque visiteur a sa copie : personne ne voit ce qu'un autre écrit ou envoie. Les plus anciennes s'effacent.
     Le compte de présentation a sa base et ses copies à part : un cookie de visite ne passe pas d'un compte à l'autre."""
-    v = app.config["PRIVE"]; D = Path(v["db"] if v and g.compte == v["cle"] else app.config["DB"]); R, c = D.parent / "visites", request.cookies.get("visite", ""); d = R / c
+    v = app.config["PRIVE"]; D = Path(v["db"] if v and g.compte == v["cle"] else app.config["DB"]); R, c = D.parent / "visites", g.get("visiteur", request.cookies.get("visite", "")); d = R / c
     if not re.fullmatch(r"[0-9a-f]{32}", c) or not d.is_dir():
+        if "visiteur" in g: abort(401)      # Ocularium demande pour une copie effacée : il renverra la personne ici
         for vieux in sorted((x for x in R.iterdir() if x.is_dir()), key=lambda x: x.stat().st_mtime):
             if len([*R.iterdir()]) < 150 and shutil.disk_usage(R).free > 100 << 20: break
             shutil.rmtree(vieux, ignore_errors=True)
-        g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key"]); d = R / c
+        g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key"]); d = R / c
     os.utime(d); g.visite = str(d / D.name)
 
 
@@ -925,7 +926,7 @@ LIGNES_TABLEAU = 60
 
 
 def dossier_donnees(): return Path(base()).with_name("donnees")
-def lectures(genre): return [] if app.config["VISITES"] else [d["cible"] for d in q("SELECT cible FROM destinations WHERE sens='lecture' AND genre=?", genre) if genre == "adresse" or dossier_permis(d["cible"], "RACINES_DONNEES")]
+def lectures(genre): return (app.config["RACINES_DONNEES"] if genre == "dossier" else []) if app.config["VISITES"] else [d["cible"] for d in q("SELECT cible FROM destinations WHERE sens='lecture' AND genre=?", genre) if genre == "adresse" or dossier_permis(d["cible"], "RACINES_DONNEES")]
 def tirages(pid): return [t | {"perime": t["sha"] != t["actuel"] and f"{{#tbl:{t['cle']}}}" in t["texte"]} for t in q("SELECT t.*, d.nom, d.sha actuel, d.projet, (SELECT texte FROM versions v WHERE v.partie=t.partie ORDER BY n DESC LIMIT 1) texte FROM tirages t JOIN donnees d ON d.id=t.donnee WHERE d.projet=? ORDER BY t.id", pid)]
 
 
@@ -1072,7 +1073,9 @@ def par_liaison():
     """Compte au nom duquel Ocularium demande : clé partagée sur ce serveur, jamais par le tunnel, et jeton de session encore bon."""
     egal = lambda a, b: hmac.compare_digest(a.encode(), b.encode()); L = request.headers
     if not app.config["LIAISON"] or "CF-Connecting-IP" in L or not egal(L["X-Liaison"], app.config["LIAISON"]): return None
-    c = chercher(urllib.parse.unquote(L.get("X-Compte", ""))); return c if c and egal(L.get("X-Jeton", ""), app.config["PORTE"].jeton(c)) else None
+    c = chercher(urllib.parse.unquote(L.get("X-Compte", ""))); j, _, v = L.get("X-Jeton", "").partition(".")
+    if app.config["VISITES"]: g.visiteur = v
+    return c if c and egal(j, app.config["PORTE"].jeton(c)) else None
 
 
 @app.route("/passe")
@@ -1081,7 +1084,7 @@ def passe():
     etat = request.args.get("etat", ""); c = app.config["PORTE"].qui()
     if not re.fullmatch(r"[0-9a-f]{32}", etat): abort(404)
     if g.lien and not g.lien["lames"]: return redirect("/lire")
-    return redirect(app.config["OCULARIUM"] + "/entrer?billet=" + signe("passe").dumps({"c": c["cle"], "j": app.config["PORTE"].jeton(c), "etat": etat}))
+    return redirect(app.config["OCULARIUM"] + "/entrer?billet=" + signe("passe").dumps({"c": c["cle"], "j": app.config["PORTE"].jeton(c) + ("." + Path(g.visite).parent.name if app.config["VISITES"] else ""), "etat": etat}))
 
 
 @app.route("/sortie")
@@ -1107,8 +1110,8 @@ def liaison():
     P = []
     for p in mes_projets():
         projet(p["id"]); D = q("SELECT * FROM donnees WHERE projet=? ORDER BY id", p["id"]) if voit_lames() else []
-        P.append(dict(id=p["id"], titre=p["titre"], peut=g.m["role"] == "interne" and not p["archive"], donnees=[dict(id=d["id"], nom=d["nom"], chemin=str(c)) for d in D if (c := visible(d))]))
-    return jsonify(nom=g.qui, lecture=g.lecture, invite=bool(g.lien), projets=P)
+        P.append(dict(id=p["id"], titre=p["titre"], peut=g.m["role"] == "interne" and not p["archive"] and not app.config["VISITES"], donnees=[dict(id=d["id"], nom=d["nom"], chemin=str(c)) for d in D if (c := visible(d))]))
+    return jsonify(nom=g.qui, lecture=g.lecture or bool(app.config["VISITES"]), invite=bool(g.lien), projets=P)
 
 
 def nombre(s):
@@ -1741,6 +1744,6 @@ if __name__ == "__main__":
             d = Path(a.db).parent.parent / "prive"; shutil.rmtree(d, ignore_errors=True); shutil.copytree(a.demo_prive, d); (d / "visites").mkdir(exist_ok=True)
             app.config["PRIVE"] = json.loads((d / "compte.json").read_text()) | {"db": str(d / "demo.db")}; (d / "compte.json").unlink()
         for x in (a.db, *([app.config["PRIVE"]["db"]] if app.config["PRIVE"] else [])):
-            with ouvrir(x) as c: maquette.semer(c); maquette.guide(c)
+            with ouvrir(x) as c: maquette.semer(c); maquette.guide(c); maquette.dossiers(c, a.racine_donnees)
     installer(); os.chmod(a.db, 0o600)                       # la base peut porter une clé Zotero
     app.run(host=a.ecoute, port=a.port, threaded=True)

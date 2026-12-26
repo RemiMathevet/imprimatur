@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+import donnees
 from app import JALONS
 
 FIGURE = Path(__file__).with_name("static") / "deroule.png"
@@ -147,6 +148,14 @@ def semer(con, fin=False):
                 con.execute("INSERT INTO jury(projet,nom,qualite,role,mail) VALUES(1,?,?,?,'')", x)
         for cle, c in refs:
             con.execute("INSERT INTO refs(projet,cle,csl,etat) VALUES(1,?,?,?)", (cle, json.dumps(c, ensure_ascii=False), "concordante" if fin else "à vérifier"))
+
+
+def dossiers(con, racines):
+    """Démonstration publique : chaque dossier d'images du serveur devient un jeu de la thèse, donné par son chemin."""
+    for d in sorted(d for r in racines for d in Path(r).iterdir() if d.is_dir()):
+        taille, *_ = donnees.mesurer(d); q = datetime.now().isoformat(timespec="seconds"); c = d / "credits.txt"
+        con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,licence,taille,quand,vu,etat) VALUES(1,?,'brute','chemin',?,?,?,?,?,'lu')", (f"{d.name.replace('_', ' ')} : images publiques", str(d), "voir credits.txt" if c.is_file() else None, taille, q, q))
+    con.commit()
 
 
 def guide(con):
