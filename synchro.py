@@ -23,13 +23,13 @@ def synchro(conf):
         with A.app.test_request_context():
             doc = importer.lire(f.read_text(encoding="utf-8"), I, None, A.cle_libre); M = m.get("membres") or conf["membres"]; p = A.un("SELECT id FROM projets WHERE source=?", str(f)); neuf = not p
             if neuf:
-                with A.bd() as c:
+                with A.seul() as c:
                     pid, _ = A.creer(c, doc["titre"], "article", doc["langue"], M[0]["role"], M[0]["nom"], M[0].get("compte"), source=str(f), vide=False)
                     c.executemany("INSERT INTO membres(projet,nom,role,compte) VALUES(?,?,?,?)", [(pid, x["nom"], x["role"], x.get("compte")) for x in M[1:]])
             else: pid = p["id"]
             A.ecrire("UPDATE projets SET titre=?, auteurs=?, des=?, langue=? WHERE id=?", doc["titre"], doc["auteurs"], doc["affiliation"], doc["langue"], pid)
             bilan = A.verser(pid, A.un("SELECT id FROM membres WHERE projet=? ORDER BY id", pid)["id"], doc)
-            with A.bd() as c:
+            with A.seul() as c:
                 c.execute("DELETE FROM taches WHERE projet=?", (pid,)); c.executemany("INSERT INTO taches(projet,texte) VALUES(?,?)", [(pid, t) for t in (a_faire(Path(conf["taches"]).read_text(encoding="utf-8"), m["sections"]) if m.get("sections") else [])])
             print(f"{pid} {'créé' if neuf else 'à jour'} : {doc['titre'][:70]} | " + " ; ".join(doc["alertes"] + bilan)); yield pid
 

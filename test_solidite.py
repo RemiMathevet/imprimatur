@@ -1,0 +1,532 @@
+"""python test_solidite.py [droits] [concurrence] [interruption] [word] [exports] — sans argument : les cinq familles, ensemble.
+
+droits        chaque route × chaque rôle ; la liste vient de l'application : une route nouvelle sans ligne ici fait échouer
+concurrence   des gestes au même instant : aucun texte perdu, aucun doublon, la personne qui arrive seconde est prévenue
+interruption  processus tué avant chaque écriture, une par une, puis en plein travail : la base rouvre, tout ou rien, le geste se refait
+word          ce qu'un Word rapporte ; ce qu'il ne rapporte pas doit être dit ; un paragraphe intact revient au caractère près
+exports       Word et PDF comparés à test_exports.json (--noter pour refaire cette référence après un changement voulu)
+
+Bases jetables, noms fictifs, rien ne sort de la machine. word et exports demandent LibreOffice et poppler."""
+import collections, difflib, hashlib, http.cookiejar, io, json, os, random, re, resource, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+sys.modules["app"] = sys.modules.get("app") or __import__("app")
+from PIL import Image
+import app as A, document, maquette, retour
+
+ICI = Path(__file__).parent
+FAMILLES = {}
+def famille(f): FAMILLES[f.__name__] = f; return f
+
+
+# ---------- un petit monde : la thèse fictive tenue comme une vraie (projet 1), et le manuscrit de quelqu'un d'autre (projet 2)
+GENS = {"i": "camille", "d": "dominique", "r": "alex", "l": "lou", "s": "poste", "x": "autre", "a": "chef"}      # interne, directeur, relecteur, membre en lecture seule, poste partagé, étranger, administrateur
+
+
+def monde(fin=False):
+    d = Path(tempfile.mkdtemp(prefix="imprimatur-")); base = d / "t.db"; A.app.config.update(DB=str(base), AUTH_DB=None, SANS_TOTP=True, MAGOS=None, MAIL_SCRIPT=None)
+    con = A.ouvrir(base); maquette.semer(con, fin)
+    if "PORTE" not in A.app.config: A.installer()
+    with con:
+        con.execute("UPDATE projets SET demo=0")
+        for cle in GENS.values(): con.execute("INSERT INTO comptes(cle,nom,mdp,lecture,admin,active) VALUES(?,?,?,?,?,'x')", (cle, cle.title(), MDP, int(cle == "poste"), int(cle == "chef")))
+        for role, cle in (("interne", "camille"), ("directeur", "dominique"), ("relecteur", "alex")): con.execute("UPDATE membres SET compte=? WHERE projet=1 AND role=?", (cle, role))
+        con.execute("INSERT INTO membres(projet,nom,role,compte,lecture) VALUES(1,'Lou','relecteur','lou',1)")
+        con.execute("INSERT INTO membres(projet,nom,role,compte) VALUES(1,'Poste du labo','interne','poste')")      # inscrit comme interne : le compte partagé reste pourtant en lecture seule
+        A.creer(con, "Le manuscrit de quelqu'un d'autre", "these", "fr", "interne", "Autre", "autre", limite="2030-10-31", visee="2030-05-31")
+        for pid, cle in ((1, "alex"), (2, "autre")):
+            if pid == 2: con.execute("INSERT INTO membres(projet,nom,role) VALUES(2,'Quelqu''un','directeur')")
+            qui = con.execute("SELECT id FROM membres WHERE projet=? AND compte=?", (pid, cle)).fetchone()[0]; pa = con.execute("SELECT id FROM parties WHERE projet=? ORDER BY ordre", (pid,)).fetchone()[0]
+            if pid == 2: con.execute("INSERT INTO versions(partie,n,texte,par,quand) VALUES(?,1,'Un texte à lui.\n\nUn second.',?,'2026-01-01T00:00:00')", (pa, qui)); n = 1
+            else: n = con.execute("SELECT max(n) FROM versions WHERE partie=?", (pa,)).fetchone()[0]
+            for rendue in ("2026-01-02T00:00:00", None):
+                r = con.execute("INSERT INTO relectures(partie,n,relecteur,demandee,rendue,avis) VALUES(?,?,?,'2026-01-01T00:00:00',?,?)", (pa, n, qui, rendue, rendue and "avis")).lastrowid
+                con.execute("INSERT INTO commentaires(relecture,bloc,texte,propose) VALUES(?,0,'À revoir.','Mieux dit.')", (r,))
+            con.execute("INSERT INTO taches(projet,texte) VALUES(?,'une chose à faire')", (pid,)); con.execute("INSERT INTO jury(projet,nom,qualite,role) VALUES(?,'Pr Fictif','PU-PH','membre')", (pid,))
+            con.execute("INSERT INTO liens(projet,nom,sha,quand,fin) VALUES(?,'Pr Jury',?,'2026-01-01T00:00:00','2099-01-01T00:00:00')", (pid, hashlib.sha256(f"jeton{pid}".encode()).hexdigest()))
+            g = con.execute("INSERT INTO guides(projet,nom,texte,quand,etat) VALUES(?,'guide','x','2026-01-01T00:00:00','lu')", (pid,)).lastrowid; con.execute("INSERT INTO regles(guide,genre,champ,valeur,libelle,citation) VALUES(?,'forme','taille','11','corps 11','« 11 »')", (g,))
+        for t in ("images(projet,cle,fichier,largeur,hauteur,quand) VALUES(2,'a-lui','dessin1.png',800,600,'x')", "refs(projet,cle,csl) VALUES(2,'lui2020','{\"title\":\"x\"}')", "donnees(projet,nom,nature,origine,lieu,copie,sha,quand,etat) VALUES(2,'Lui','traitée','fichier','lui.csv','lui.csv','x','x','copie figée')"): con.execute("INSERT INTO " + t)
+        con.execute("INSERT INTO destinations(nom,genre,cible,sens) VALUES('Dossier du service','dossier',?,'envoi')", (str(d / "service"),)); (d / "service").mkdir(); (d / "donnees" / "lui.csv").write_text("a;b\n1;2\n")
+    A.app.config["RACINES"] = [str(d / "service")]
+    return d, con
+
+
+import porte
+MDP = porte.hacher("mot de passe")
+
+
+class Client:
+    """Navigateur d'une personne. qui : une lettre de GENS, « v » pour l'invité d'un lien de lecture, « - » sans compte."""
+    def __init__(self, qui, jeton="jeton1"):
+        self.k = A.app.test_client(); self.h = {"Origin": "http://localhost", "Accept": "text/html"}
+        if qui == "v": assert self.k.get("/lire/" + jeton).location == "/lire"
+        elif qui != "-":
+            with self.k.session_transaction() as s: s.update(c=GENS[qui], j=A.app.config["PORTE"].jeton(A.chercher(GENS[qui])))
+    def lire(self, u): return self.k.get(u, headers=self.h)
+    def poster(self, u, corps=None, **f): return self.k.post(u, data=(corps or {}) | f, headers=self.h)
+
+
+def valeur(con, sql, *a): return (con.execute(sql, a).fetchone() or [None])[0]
+def tout(con): return "\n".join(con.iterdump())
+def fichiers(d): return {str(f.relative_to(d)): hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(d.rglob("*")) if f.is_file() and not f.name.startswith("t.db") and not f.suffix == ".key"}
+def png(couleur, taille=(40, 30)): b = io.BytesIO(); Image.new("RGB", taille, couleur).save(b, "PNG"); return b.getvalue()
+
+
+# ---------- droits
+@famille
+def droits():
+    d, con = monde(); A.verifier = lambda db, pid: A.EN_COURS.discard(pid); A.lire_json = lambda u: (404, None); A.zotero_lire = lambda z: []; A.document.convertir = lambda *a, **k: io.BytesIO(b"PK")
+    v = lambda s, *a: valeur(con, s, *a); P = dict(con.execute("SELECT titre, id FROM parties WHERE projet=1")); M = dict(con.execute("SELECT compte, id FROM membres WHERE projet=1"))
+    pa, res, dis = P["Introduction"], P["Résultats"], P["Discussion"]; att = lambda c: v("SELECT id FROM relectures WHERE rendue IS NULL AND relecteur=?", M[c]); rd, rr = att("dominique"), att("alex"); br = v("SELECT id FROM commentaires WHERE relecture=?", rr)
+    con.execute("INSERT INTO commentaires(relecture,bloc,texte) VALUES(?,0,'brouillon')", (rd,)); bd_ = v("SELECT max(id) FROM commentaires"); ouvert = v("SELECT c.id FROM commentaires c JOIN relectures r ON r.id=c.relecture WHERE r.partie=? AND propose IS NOT NULL AND etat='ouvert' AND rendue IS NOT NULL", res)
+    did = v("SELECT id FROM donnees WHERE projet=1 AND nom LIKE 'Accord%'"); con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,copie,sha,quand,etat) VALUES(1,'Seule','traitée','fichier','s.csv','lui.csv','x','x','copie figée')"); seule = v("SELECT max(id) FROM donnees")
+    un = lambda t: v(f"SELECT id FROM {t} WHERE projet=1"); regle = v("SELECT r.id FROM regles r JOIN guides g ON g.id=r.guide WHERE g.projet=1 AND r.champ='taille'"); lame = {f"o{i}": n for n, (i,) in enumerate(con.execute("SELECT id FROM images WHERE projet=1 AND cle LIKE 'dessin%'"), 1)}; con.commit()
+    csv = lambda: (io.BytesIO(b"x;y\n1;2\n"), "neuf.csv"); image = lambda: (io.BytesIO(png("red")), "rouge.png"); md = lambda: (io.BytesIO("---\ntitle: \"x\"\n---\n\n# Introduction\n\nAutre.\n".encode()), "m.md")
+    LUS, EQUIPE = "idrls", "idr"                # qui lit ; qui travaille
+    # (méthode, adresse, corps, qui passe, réponse attendue si ce n'est pas la page ou une redirection)
+    CAS = [("GET", f"/p/1{u}", None, LUS) for u in ("", "/calendrier", "/figures", "/donnees", "/sigles", "/references", "/mails", "/permis", "/permis.docx", "/ia", f"/partie/{pa}", f"/partie/{pa}/diff?de=1&a=2")] + [
+        ("GET", "/p/1/figure/deroule", None, LUS + "v"), ("GET", "/p/1/export.docx", None, LUS + "v"), ("GET", "/p/1/export.pdf", None, LUS + "v"), ("GET", "/p/1/export.html", None, LUS + "v"), ("GET", "/p/1/export.zip", None, EQUIPE),
+        ("GET", f"/p/1/donnees/{did}", None, EQUIPE), ("GET", f"/p/1/donnees/{did}/fichier", None, EQUIPE), ("GET", f"/p/1/relecture/{rd}", None, "d"), ("GET", f"/p/1/relecture/{rr}", None, "r"),
+        ("GET", f"/p/1/partie/{pa}/ecrire", None, "i"), ("GET", "/p/1/planche", None, "i"), ("GET", "/p/1/retour", None, "i"), ("GET", "/p/1/proprietes", None, "id"), ("GET", "/p/1/envoyer", None, "id"),
+        # écrire : l'interne seul
+        ("POST", f"/p/1/partie/{pa}/ecrire", dict(base=2, texte="Neuf."), "i"), ("POST", "/p/1/figures", lambda: dict(image=image()), "i"), ("POST", "/p/1/figures", dict(acte="retirer", cle="dessin-1"), "i"), ("POST", "/p/1/planche", lame, "i"),
+        ("POST", "/p/1/donnees", lambda: dict(origine="fichier", nature="traitée", nom="Neuf", fichier=csv()), "i"), ("POST", "/p/1/donnees", dict(origine="nominatif", nature="brute", nom="N", lieu="/ailleurs/x"), "i"), ("POST", f"/p/1/donnees/{seule}", dict(acte="retirer"), "i"),
+        ("POST", f"/p/1/donnees/{did}", lambda: dict(acte="remplacer", fichier=csv()), "i"), ("POST", f"/p/1/donnees/{did}", dict(acte="tableau", partie=dis, feuille="", colonne=[0, 1], titre="T"), "i"), ("POST", "/p/1/sigles", dict(s_HES="x"), "i"), ("POST", "/p/1/retour", lambda: dict(acte="lire", fichier=md()), "i", 200),
+        *[("POST", "/p/1/references", f, "i") for f in (dict(acte="synchro", type="groups", id="12"), dict(acte="oublier"), dict(acte="retirer", ref=un("refs")), dict(acte="doi", doi="10.1/x"), dict(acte="zotero", json='[{"title":"Neuf"}]'))],
+        *[("POST", f"/p/1/commentaire/{ouvert}", f, "i") for f in (dict(acte="accepter"), dict(acte="traiter"), dict(acte="refuser", texte="non"))], ("POST", "/p/1/permis", dict(acte="demander"), "i", 409),
+        # relire : chacun la sienne ; seul le directeur valide
+        ("POST", f"/p/1/partie/{dis}/relecture", dict(relecteur=M["alex"]), EQUIPE), ("POST", f"/p/1/commentaire/{ouvert}", dict(texte="Je réponds."), EQUIPE),
+        ("POST", f"/p/1/relecture/{rd}/commenter", dict(bloc=0, texte="x"), "d"), ("POST", f"/p/1/relecture/{rr}/commenter", dict(bloc=0, texte="x"), "r"), ("POST", f"/p/1/relecture/{rd}/retirer/{bd_}", {}, "d"), ("POST", f"/p/1/relecture/{rr}/retirer/{br}", {}, "r"),
+        ("POST", f"/p/1/relecture/{rd}/rendre", dict(avis="valide"), "d"), ("POST", f"/p/1/relecture/{rr}/rendre", dict(avis="reprendre"), "r"), ("POST", f"/p/1/relecture/{rr}/rendre", dict(avis="valide"), ""),
+        # mener le projet : interne et directeur
+        *[("POST", "/p/1/calendrier", f, "id") for f in (dict(acte="dates", visee="2030-05-31", limite="2030-10-31"), dict(acte="fait", jalon=un("jalons")), dict(acte="mail"))], ("POST", "/p/1/tache", dict(texte="x"), "id"), ("POST", "/p/1/archiver", {}, "id"), ("POST", "/p/1/envoyer", dict(vers=1, fmt="html"), "id"),
+        *[("POST", "/p/1/permis", f, "id") for f in (dict(acte="membre", nom="Pr X", qualite="PU-PH", role="membre"), dict(acte="retirer", membre=un("jury")), dict(acte="piece", piece="signe"))],
+        *[("POST", "/p/1/proprietes", f, "id") for f in (dict(acte="titre", titre="T", langue="fr"), dict(acte="membre", nom="N", role="relecteur", compte="autre"), dict(acte="retirer", membre=M["lou"]), dict(acte="partie", titre="Annexe"), dict(acte="couper", lien=un("liens")))], ("POST", "/p/1/proprietes", dict(acte="lien", nom="Pr", jours="15"), "id", 200),
+        ("POST", "/p/1/ia", dict(acte="retenir", regle=regle), "id"), ("POST", "/p/1/ia", dict(A.FORME, acte="forme"), "id"), ("POST", "/p/1/ia", dict(acte="guide", texte="Arial 11"), "id", 409),
+        # sans rien écrire : aperçu, contrôle des références
+        ("POST", "/p/1/apercu", dict(texte="x"), EQUIPE, 200), ("POST", "/p/1/references", dict(acte="verifier"), EQUIPE), ("POST", "/p/1/comme", dict(membre=M["dominique"]), ""), ("POST", "/p/1/remettre", {}, ""),
+        # hors d'un manuscrit
+        ("GET", "/", None, LUS + "xa"), ("GET", "/archives", None, LUS + "xa"), ("GET", "/nouveautes", None, LUS + "xa"), ("GET", "/nouveau", None, LUS + "xa"), ("POST", "/nouveau", dict(genre="article", langue="fr", role="interne", titre="T", nom="N"), "idrlxa"),
+        ("GET", "/comptes", None, "a"), ("POST", "/comptes", dict(acte="creer", nom="Neuf"), "a", 200), ("GET", "/destinations", None, "a"), ("POST", "/destinations", lambda: dict(nom="D", cible=str(d / "service")), "a"), ("GET", "/lire", None, "v")]
+    AILLEURS = {"static", "connexion", "deconnexion", "invitation", "ouvrir_lien", "liaison", "passe", "sortie"}      # sans rôle : jetons et billets, éprouvés dans test_imprimatur.py
+    ou = A.app.url_map.bind("localhost"); vus = {(m, ou.match(u.split("?")[0], m)[0]) for m, u, *_ in CAS}; routes = {(m, r.endpoint) for r in A.app.url_map.iter_rules() if r.endpoint not in AILLEURS for m in r.methods & {"GET", "POST"}}
+    assert vus == routes, f"routes sans ligne dans cette table : {routes - vus}"
+
+    refuse = lambda r: r.status_code in (400, 401, 403, 404) or r.status_code == 302 and (r.location in ("/", "/lire") or r.location.startswith("/connexion"))
+    photo = sqlite3.connect(":memory:"); con.backup(photo); C = {q: Client(q) for q in "idrlsxav-"}; con.backup(photo); sauf = Path(tempfile.mkdtemp()) / "copie"; shutil.copytree(d, sauf, ignore=lambda *_: ["t.db"]); fautes, avant, ranges = [], tout(con), fichiers(d)
+
+    def remettre():
+        photo.backup(con)
+        for f in fichiers(d).keys() - ranges.keys(): (d / f).unlink()
+        for f in ranges.keys() - fichiers(d).keys(): shutil.copy(sauf / f, d / f)
+    for m, u, f, passent, *code in CAS:
+        for q, k in C.items():
+            r = k.lire(u) if m == "GET" else k.poster(u, f() if callable(f) else f); ici = f"{m} {u} {f if not callable(f) else '…'} par « {q} » : {r.status_code} {r.location or ''}"
+            if q in passent:
+                if r.status_code != (code[0] if code else 200 if m == "GET" else 302) or not code and refuse(r) : fautes.append(ici + ", devait passer")
+                if m == "POST" or tout(con) != avant: remettre()
+            elif not refuse(r) or tout(con) != avant or fichiers(d) != ranges: fautes.append(ici + (", devait être refusé" if not refuse(r) else ", refusé mais quelque chose a changé")); remettre()
+    assert not fautes, "\n".join(fautes)
+
+    # avec un rôle ici, viser les objets d'un autre manuscrit ne donne rien et n'y change rien
+    w = lambda t, plus="": v(f"SELECT max(id) FROM {t} WHERE projet=2{plus}"); pa2 = v("SELECT partie FROM versions v JOIN parties p ON p.id=v.partie WHERE p.projet=2"); r2 = v("SELECT id FROM relectures WHERE partie=? AND rendue IS NOT NULL", pa2); a2 = v("SELECT id FROM relectures WHERE partie=? AND rendue IS NULL", pa2)
+    c2, b2 = (v("SELECT id FROM commentaires WHERE relecture=?", x) for x in (r2, a2)); g2 = v("SELECT r.id FROM regles r JOIN guides g ON g.id=r.guide WHERE g.projet=2")
+    for q, m, u, f in [("i", "GET", f"/partie/{pa2}", 0), ("i", "GET", f"/partie/{pa2}/ecrire", 0), ("i", "GET", f"/partie/{pa2}/diff", 0), ("i", "GET", "/figure/a-lui", 0), ("i", "GET", f"/donnees/{w('donnees')}", 0), ("i", "GET", f"/donnees/{w('donnees')}/fichier", 0), ("d", "GET", f"/relecture/{a2}", 0),
+                       ("i", "POST", f"/partie/{pa2}/ecrire", dict(base=1, texte="Volé")), ("i", "POST", f"/partie/{pa2}/relecture", dict(relecteur=M["alex"])), ("d", "POST", f"/partie/{pa2}/relecture", {}), ("i", "POST", f"/partie/{pa}/relecture", dict(relecteur=w("membres"))), ("i", "POST", f"/commentaire/{c2}", dict(acte="accepter")), ("d", "POST", f"/commentaire/{c2}", dict(texte="x")),
+                       ("d", "POST", f"/relecture/{a2}/commenter", dict(bloc=0, texte="x")), ("d", "POST", f"/relecture/{a2}/rendre", dict(avis="valide")), ("d", "POST", f"/relecture/{rd}/retirer/{b2}", {}), ("i", "POST", f"/donnees/{w('donnees')}", dict(acte="retirer")), ("i", "POST", f"/donnees/{did}", dict(acte="tableau", partie=pa2, feuille="", colonne=[0], titre="T")),
+                       ("i", "POST", "/donnees", dict(origine="nominatif", nature="brute", nom="N", lieu="x", issu=w("donnees"))), ("i", "POST", "/figures", dict(acte="retirer", cle="a-lui")), ("i", "POST", "/references", dict(acte="retirer", ref=w("refs"))), ("d", "POST", "/calendrier", dict(acte="fait", jalon=w("jalons"))), ("d", "POST", "/tache", dict(tache=w("taches"))),
+                       ("d", "POST", "/permis", dict(acte="retirer", membre=w("jury"))), ("d", "POST", "/proprietes", dict(acte="retirer", membre=w("membres"))), ("d", "POST", "/proprietes", dict(acte="couper", lien=w("liens"))), ("d", "POST", "/ia", dict(acte="retenir", regle=g2))]:
+        r = C[q].lire("/p/1" + u) if m == "GET" else C[q].poster("/p/1" + u, f)
+        assert (r.status_code in (400, 404) or m == "POST" and r.status_code == 302) and tout(con) == avant and fichiers(d) == ranges, (q, m, u, f, r.status_code)
+    assert Client("v", "jeton2").lire("/p/1/export.html").status_code == 404 and C["v"].lire("/p/2/export.html").status_code == 404      # un lien n'ouvre que son manuscrit
+    remettre()
+
+    # requête forgée par un autre site, ou sans origine : refusée partout, même à qui a tous les droits
+    for r in A.app.url_map.iter_rules():
+        if "POST" in r.methods and r.endpoint != "static":
+            u = re.sub(r"<[^>]+>", "1", r.rule)
+            for h in ({"Origin": "http://ailleurs"}, {}): assert C["i"].k.post(u, headers=h).status_code == 403 and C["a"].k.post(u, headers=h).status_code == 403, u
+    assert tout(con) == avant
+    # manuscrit archivé : on lit, on n'écrit plus, on peut le rouvrir
+    con.execute("UPDATE projets SET archive='2026-01-01T00:00:00' WHERE id=1"); con.commit()
+    for m, u, f, passent, *_ in CAS:
+        if m == "POST" and u.startswith("/p/1") and u != "/p/1/archiver": assert all(C[q].poster(u, f() if callable(f) else f).status_code in (403, 404) for q in passent), u
+    assert C["i"].lire("/p/1").status_code == 200 and C["i"].poster("/p/1/archiver").status_code == 302; remettre()
+    # accès retiré, compte fermé : la session ouverte ne sert plus à rien
+    C["d"].poster("/p/1/proprietes", acte="retirer", membre=M["alex"]); assert C["r"].lire("/p/1").status_code == 404 and valeur(con, "SELECT nom FROM membres WHERE id=?", M["alex"]) == "Dr Alex Témoin"
+    con.execute("UPDATE comptes SET actif=0 WHERE cle='camille'"); con.commit(); assert C["i"].lire("/p/1").location.startswith("/connexion") and C["i"].poster("/p/1/tache", texte="x").status_code == 401
+    return f"{len(CAS)} gestes × {len(C)} personnes"
+
+
+# ---------- concurrence
+def ensemble(*gestes):
+    """Lance les gestes au même instant. Chacun a lu la base avant qu'un seul écrive : rendez-vous à leur premier maintenant(), pris juste avant l'écriture ; si l'un attend déjà un verrou, l'autre n'insiste pas."""
+    rdv, a_moi, vrai, out = threading.Barrier(len(gestes)), threading.local(), A.maintenant, [None] * len(gestes)
+
+    def maintenant():
+        if not getattr(a_moi, "vu", False):
+            a_moi.vu = True
+            try: rdv.wait(.4)
+            except threading.BrokenBarrierError: pass
+        return vrai()
+
+    def lancer(i): out[i] = gestes[i]()
+    A.maintenant = maintenant; T = [threading.Thread(target=lancer, args=(i,)) for i in range(len(gestes))]
+    try: [t.start() for t in T]; [t.join() for t in T]
+    finally: A.maintenant = vrai
+    assert all(r is not None and r.status_code < 500 for r in out), [r and r.status_code for r in out]
+    return out
+
+
+def suites(con):
+    """Les numéros de version se suivent sans trou, dans chaque partie."""
+    for (pa,) in con.execute("SELECT DISTINCT partie FROM versions").fetchall(): N = [n for n, in con.execute("SELECT n FROM versions WHERE partie=? ORDER BY n", (pa,))]; assert N == list(range(1, len(N) + 1)), N
+
+
+@famille
+def concurrence():
+    d, con = monde(); v = lambda s, *a: valeur(con, s, *a); P = dict(con.execute("SELECT titre, id FROM parties WHERE projet=1")); I = lambda: Client("i"); der = lambda p: tuple(con.execute("SELECT n, texte FROM versions WHERE partie=? ORDER BY n DESC", (p,)).fetchone())
+    # deux enregistrements partis du même texte : un passe ; l'autre garde sa saisie à l'écran et peut la remettre
+    pa = P["Introduction"]; n, _ = der(pa); u = f"/p/1/partie/{pa}/ecrire"; R = ensemble(*[lambda t=t: I().poster(u, base=n, texte=t) for t in ("Texte un.", "Texte deux.")]); assert sorted(r.status_code for r in R) == [302, 409]
+    perdant = R[0] if R[0].status_code == 409 else R[1]; sien = "Texte un." if perdant is R[0] else "Texte deux."; h = perdant.get_data(as_text=True); assert der(pa)[0] == n + 1 and der(pa)[1] != sien and sien in h and f'name="base" value="{n + 1}"' in h
+    I().poster(u, base=n + 1, texte=sien); assert der(pa) == (n + 2, sien)
+    # huit onglets, dix fois : tout texte confirmé est là, une seule fois, et les numéros se suivent
+    confirmes = []
+
+    def onglet(k):
+        c = I()
+        for i in range(10):
+            t = f"Onglet {k}, passage {i}."
+            while True:
+                r = c.poster(u, base=valeur(sqlite3.connect(d / "t.db"), "SELECT max(n) FROM versions WHERE partie=?", pa), texte=t); assert r.status_code in (302, 409), r.status_code
+                if r.status_code == 302: confirmes.append(t); break
+    T = [threading.Thread(target=onglet, args=(k,)) for k in range(8)]; [t.start() for t in T]; [t.join() for t in T]
+    ecrits = [t for t, in con.execute("SELECT texte FROM versions WHERE partie=? AND texte LIKE 'Onglet%'", (pa,))]; assert len(confirmes) == 80 and sorted(ecrits) == sorted(confirmes); suites(con)
+
+    # corrections proposées : double clic, deux corrections ensemble, correction pendant qu'un autre onglet enregistre
+    res, dis, alex = P["Résultats"], P["Discussion"], v("SELECT id FROM membres WHERE compte='alex'")
+    def proposer(p, bloc, texte): r = con.execute("INSERT INTO relectures(partie,n,relecteur,demandee,rendue,avis) VALUES(?,?,?,'2026-01-01T00:00:00','2026-01-02T00:00:00','avis')", (p, der(p)[0], alex)).lastrowid; c = con.execute("INSERT INTO commentaires(relecture,bloc,texte,propose) VALUES(?,?,'x',?)", (r, bloc, texte)).lastrowid; con.commit(); return c
+    accepter = lambda c: lambda: I().poster(f"/p/1/commentaire/{c}", acte="accepter"); etat = lambda c: v("SELECT etat FROM commentaires WHERE id=?", c)
+    c = proposer(dis, 0, "Correction A."); n = der(dis)[0]; ensemble(accepter(c), accepter(c)); assert der(dis)[0] == n + 1 and der(dis)[1].count("Correction A.") == 1 and etat(c) == "accepté"
+    a, b = proposer(dis, 0, "Correction B."), proposer(dis, 1, "Correction C."); n = der(dis)[0]; ensemble(accepter(a), accepter(b)); assert der(dis)[0] == n + 2 and "Correction B." in der(dis)[1] and "Correction C." in der(dis)[1] and etat(a) == etat(b) == "accepté"
+    c = proposer(dis, 0, "Correction D."); n, t = der(dis); r1, r2 = ensemble(accepter(c), lambda: I().poster(f"/p/1/partie/{dis}/ecrire", base=n, texte=t + "\n\nAjout."))
+    textes = [t for t, in con.execute("SELECT texte FROM versions WHERE partie=? AND n>?", (dis, n))]; assert (etat(c) == "accepté") == any("Correction D." in t for t in textes) and (r2.status_code == 302) == any("Ajout." in t for t in textes) and 302 in (r1.status_code, r2.status_code); suites(con)
+
+    # un tableau tiré des données, un manuscrit repris : jamais par-dessus ce qui vient d'être écrit
+    did = v("SELECT id FROM donnees WHERE nom LIKE 'Accord%'"); n, t = der(res); r1, r2 = ensemble(lambda: I().poster(f"/p/1/donnees/{did}", acte="tableau", partie=res, feuille="", colonne=[0, 1], titre="T"), lambda: I().poster(f"/p/1/partie/{res}/ecrire", base=n, texte=t + "\n\nAjout."))
+    assert sorted((r1.status_code, r2.status_code)) in ([302, 400], [302, 409]) and der(res)[0] == n + 1 and ("Ajout." in der(res)[1]) == (r2.status_code == 302) and (r1.status_code == 302 or "enregistrée ailleurs" in r1.get_data(as_text=True)) and v("SELECT count(*) FROM tirages") == int(r1.status_code == 302)
+    n, t = der(dis); depot = lambda: re.search(r'name="retour" value="(\d+)"', I().poster("/p/1/retour", acte="lire", fichier=(io.BytesIO(f"---\ntitle: \"x\"\n---\n\n# Discussion\n\n{der(dis)[1]}\n\nRepris.\n".encode()), "m.md")).get_data(as_text=True))[1]
+    rid = depot(); r1, r2 = ensemble(lambda: I().poster("/p/1/retour", {"acte": "reprendre", "retour": rid, f"partie{dis}": n}), lambda: I().poster(f"/p/1/partie/{dis}/ecrire", base=n, texte=t + "\n\nAilleurs.")); assert der(dis)[0] == n + 1 and ("Repris." in der(dis)[1]) == (r1.status_code == 302) != (r2.status_code == 302)
+    n = der(dis)[0]; rid = depot(); deux = lambda: I().poster("/p/1/retour", {"acte": "reprendre", "retour": rid, f"partie{dis}": n}); ensemble(deux, deux); assert der(dis)[0] == n + 1 and der(dis)[1].count("Repris.") <= 2; suites(con)
+
+    # double clic : un seul mail, une seule relecture demandée, une seule image ou référence de chaque nom
+    mails = lambda: v("SELECT count(*) FROM mails"); m = mails(); q = lambda: I().poster(f"/p/1/partie/{dis}/relecture", relecteur=alex); ensemble(q, q); r = [i for i, in con.execute("SELECT id FROM relectures WHERE partie=? AND rendue IS NULL AND relecteur=?", (dis, alex))]; assert len(r) == 1 and mails() == m + 1, (r, mails() - m)
+    m = mails(); q = lambda: Client("r").poster(f"/p/1/relecture/{r[0]}/rendre", avis="reprendre"); ensemble(q, q); assert mails() == m + v("SELECT count(*) FROM membres WHERE projet=1 AND role='interne'")
+    ensemble(*[lambda c=c: I().poster("/p/1/figures", image=(io.BytesIO(png(c)), "vue.png")) for c in ("red", "blue")]); assert v("SELECT count(DISTINCT fichier) FROM images WHERE cle LIKE 'vue%'") == 2
+    ensemble(*[lambda: I().poster("/p/1/references", acte="zotero", json='[{"title":"Neuf","DOI":"10.1/neuf","issued":{"date-parts":[[2020]]}}]')] * 2); assert v("SELECT count(*) FROM refs WHERE csl LIKE '%10.1/neuf%'") == 1
+    con.close(); d, con = monde(fin=True); v = lambda s, *a: valeur(con, s, *a); con.execute("UPDATE refs SET etat='concordante'"); con.execute("UPDATE relectures SET rendue='2026-01-02T00:00:00', avis='avis' WHERE rendue IS NULL"); con.commit(); m = v("SELECT count(*) FROM mails")
+    q = lambda: Client("i").poster("/p/1/permis", acte="demander"); R = ensemble(q, q); assert v("SELECT count(*) FROM mails") == m + 1 and v("SELECT permis FROM projets WHERE id=1"), [r.status_code for r in R]
+    return "80 versions par 8 onglets, 11 rencontres provoquées"
+
+
+# ---------- interruption
+ECRIT = re.compile(r"\s*(INSERT|UPDATE|DELETE|REPLACE|ALTER|CREATE|DROP|COMMIT|PRAGMA user_version *=)", re.I)
+
+
+def enfant(travail, tuer=0, taille=0):
+    """Fait le travail dans un processus à part ; rend True s'il a fini. tuer=k : SIGKILL juste avant sa k-ième écriture ; taille : le système l'arrête quand un fichier dépasse tant d'octets."""
+    sys.stdout.flush(); sys.stderr.flush(); pid = os.fork()
+    if not pid:
+        code = 1
+        try:
+            if tuer:
+                vrai, reste = sqlite3.connect, [tuer]
+
+                def trace(sql):
+                    if ECRIT.match(sql):
+                        reste[0] -= 1
+                        if not reste[0]: os.kill(os.getpid(), signal.SIGKILL)
+
+                def connect(*a, **k): c = vrai(*a, **k); c.set_trace_callback(trace); return c
+                sqlite3.connect = connect
+            if taille: signal.signal(signal.SIGXFSZ, signal.SIG_DFL); resource.setrlimit(resource.RLIMIT_FSIZE, (taille, taille)); resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            travail(); code = 0
+        except BaseException as e: print("enfant :", type(e).__name__, e, file=sys.stderr)
+        finally: os._exit(code)
+    _, etat = os.waitpid(pid, 0); assert not os.WIFEXITED(etat) or os.WEXITSTATUS(etat) == 0; return os.WIFEXITED(etat)
+
+
+def saine(base):
+    con = sqlite3.connect(base); assert valeur(con, "PRAGMA integrity_check") == "ok" and not con.execute("PRAGMA foreign_key_check").fetchall(); suites(con)
+    images = Path(base).with_name("figures")
+    for pid, cle, f in con.execute("SELECT projet, cle, fichier FROM images"): o = (images / f).read_bytes(); assert not re.match(r"[0-9a-f]{24}\.", f) or f.startswith(hashlib.sha256(o).hexdigest()[:24]), f"image abîmée : {f}"
+    for f, s in con.execute("SELECT copie, sha FROM donnees WHERE copie IS NOT NULL AND length(sha)=64"): assert hashlib.sha256((images.with_name("donnees") / f).read_bytes()).hexdigest() == s, f
+    out = re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+", "T", tout(con)); con.close(); return out
+
+
+@famille
+def interruption():
+    d, con = monde(); v = lambda s, *a: valeur(con, s, *a); P = dict(con.execute("SELECT titre, id FROM parties WHERE projet=1")); alex = v("SELECT id FROM membres WHERE compte='alex'"); res, dis = P["Résultats"], P["Discussion"]
+    ouvert = v("SELECT c.id FROM commentaires c JOIN relectures r ON r.id=c.relecture WHERE r.partie=? AND propose IS NOT NULL", res); att = v("SELECT id FROM relectures WHERE relecteur=? AND rendue IS NULL", alex); did = v("SELECT id FROM donnees WHERE nom LIKE 'Accord%'"); T = lambda p: v("SELECT texte FROM versions WHERE partie=? ORDER BY n DESC", p)
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z: z.writestr("m/manuscrit.md", "---\ntitle: \"Repris\"\n---\n\n" + "\n\n".join(f"# {t}\n\nRepris, {t}.\n\n![Vue](figures/neuve.png){{#fig:neuve}}" for t in ("Introduction", "Discussion", "Annexe"))); z.writestr("m/figures/neuve.png", png("green")); z.writestr("m/donnees/calcul.csv", "a;b\n1;2\n"); z.writestr("m/references.json", '[{"id":"neuf2020","title":"Neuf"}]')
+    dossier = b.getvalue(); con.execute("INSERT INTO retours(id,projet,nom,contenu,quand) VALUES(50,1,'m.zip',?,?)", (dossier, A.maintenant())); con.commit(); n = lambda p: v("SELECT max(n) FROM versions WHERE partie=?", p)
+    # les titres disent ce qui serait à moitié fait
+    GESTES = {"enregistrer une partie": ("i", f"/p/1/partie/{dis}/ecrire", lambda: dict(base=n(dis), texte="Neuf.")), "accepter une correction en répondant": ("i", f"/p/1/commentaire/{ouvert}", lambda: dict(acte="accepter", texte="Merci.")),
+              "rendre une relecture": ("r", f"/p/1/relecture/{att}/rendre", lambda: dict(avis="reprendre", resume="À revoir.")), "demander une relecture": ("i", f"/p/1/partie/{dis}/relecture", lambda: dict(relecteur=alex)), "tirer un tableau": ("i", f"/p/1/donnees/{did}", lambda: dict(acte="tableau", partie=res, feuille="", colonne=[0, 1], titre="T")),
+              "reprendre un manuscrit entier": ("i", "/p/1/retour", lambda: {"acte": "reprendre", "retour": 50, "refs": 1, "donnee:calcul.csv": 1, f"partie{P['Introduction']}": n(P["Introduction"]), f"partie{dis}": n(dis), "neuve2": 0}),
+              "verser un manuscrit neuf": ("i", "/nouveau", lambda: dict(genre="these", langue="fr", role="interne", nom="Camille", limite="2030-10-31", visee="2030-05-31", fichier=(io.BytesIO(dossier), "m.zip"))), "déposer une image": ("i", "/p/1/figures", lambda: dict(image=(io.BytesIO(png("pink")), "rose.png")))}
+    photo = Path(tempfile.mkdtemp()) / "photo"; con.close(); avant = saine(d / "t.db"); shutil.copytree(d, photo); points = 0
+
+    def repartir(): shutil.rmtree(d); shutil.copytree(photo, d)
+    con = sqlite3.connect(photo / "t.db")
+    for titre, (qui, u, corps) in GESTES.items():
+        corps_ = corps(); geste = lambda: (lambda r: r.status_code == 302 or sys.exit(f"{titre} : {r.status_code}"))(Client(qui).poster(u, corps()))
+        repartir(); enfant(geste); apres = saine(d / "t.db"); assert apres != avant, titre; k = 0
+        while True:
+            k += 1; repartir()
+            if enfant(geste, tuer=k): break
+            etat = saine(d / "t.db"); points += 1; assert etat in (avant, apres), f"{titre}, arrêt avant l'écriture {k} : à moitié fait\n" + "\n".join(x for x in difflib.unified_diff(avant.split("\n"), etat.split("\n"), lineterm="", n=0) if len(x) < 400)
+            if etat == avant: enfant(geste); assert saine(d / "t.db") == apres, f"{titre} : ne se refait pas après l'arrêt {k}"
+        assert k > 1, titre
+
+    # arrêté au milieu d'un fichier : l'image que partage un autre manuscrit reste entière, et le dépôt se refait
+    repartir(); grosse = io.BytesIO(); Image.frombytes("RGB", (1200, 900), random.Random(1).randbytes(1200 * 900 * 3)).save(grosse, "PNG"); poser = lambda q, p: lambda: Client(q).poster(f"/p/{p}/figures", image=(io.BytesIO(grosse.getvalue()), "bruit.png")).status_code == 302 or sys.exit("refusée")
+
+    def ranger():                               # sans passer par l'envoi, qui a son propre fichier provisoire et mourrait avant
+        with A.app.test_request_context(): A.ajouter_image(2, grosse.getvalue(), "bruit.png")
+    enfant(poser("i", 1)); assert not enfant(ranger, taille=2_000_000); saine(d / "t.db"); enfant(poser("x", 2)); saine(d / "t.db"); points += 1
+
+    # changement de version de la base : arrêté n'importe où, il se termine au démarrage suivant, sans rien perdre
+    vieille = Path(tempfile.mkdtemp()) / "t.db"; c = sqlite3.connect(vieille); c.executescript(A.SCHEMA); c.execute("INSERT INTO projets(titre,limite,visee) VALUES('Ancien','2030-10-31','2030-05-31')"); c.execute("INSERT INTO membres(projet,nom,role,compte) VALUES(1,'C','interne','camille')"); c.execute("INSERT INTO parties(projet,ordre,titre) VALUES(1,0,'Introduction')")
+    c.executemany("INSERT INTO versions(partie,n,texte,par,quand) VALUES(1,?,?,1,'2026-01-01T00:00:00')", [(i, f"Version {i}.") for i in (1, 2, 3)]); c.commit(); c.close(); essai = vieille.with_name("essai.db"); migrer = lambda: A.ouvrir(essai).close()
+    shutil.copy(vieille, essai); enfant(migrer); neuve = saine(essai); assert "um_px" in neuve and "Version 3." in neuve; k = 0
+    while True:
+        k += 1; shutil.copy(vieille, essai)
+        if enfant(migrer, tuer=k): break
+        assert "Version 3." in saine(essai); enfant(migrer); assert saine(essai) == neuve, k; points += 1
+    assert k > 5
+
+    # le vrai serveur, tué en plein travail : tout ce qui a été confirmé à l'écran est là au redémarrage. Et une sauvegarde prise pendant ce temps se rouvre ailleurs
+    repartir(); con.close(); con = sqlite3.connect(d / "t.db"); con.execute("INSERT INTO guides(projet,nom,quand,etat) VALUES(1,'g','x','lecture en cours')"); con.commit(); con.close(); confirmes, pa = {}, P["Introduction"]
+
+    def servir():
+        with socket.socket() as s: s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
+        p = subprocess.Popen([sys.executable, str(ICI / "app.py"), "--db", str(d / "t.db"), "--port", str(port), "--sans-totp"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); u = f"http://127.0.0.1:{port}"
+        for _ in range(100):
+            try: urllib.request.urlopen(u + "/connexion", timeout=2).read(); return p, u
+            except OSError: time.sleep(.1)
+        p.kill(); raise SystemExit("le serveur n'a pas redémarré")
+
+    def navigateur(u):
+        o = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())); poster = lambda ou, f: o.open(urllib.request.Request(u + ou, urllib.parse.urlencode(f).encode(), {"Origin": u, "Accept": "text/html"}), timeout=10)
+        r = poster("/connexion", dict(identifiant="camille", mdp="mot de passe")); assert not r.url.endswith("/connexion"), r.url; return poster
+
+    def marteler(u, tour, qui):
+        poster = navigateur(u); i = 0
+        while True:
+            t = f"Tour {tour}, onglet {qui}, texte {i}."; i += 1
+            try: poster(f"/p/1/partie/{pa}/ecrire", dict(base=valeur(sqlite3.connect(d / "t.db"), "SELECT max(n) FROM versions WHERE partie=?", pa), texte=t)); confirmes[t] = 1
+            except urllib.error.HTTPError as e: assert e.code == 409, e.code
+            except (OSError, http.client.HTTPException): return      # serveur coupé
+    for tour in range(4):
+        p, u = servir(); F = [threading.Thread(target=marteler, args=(u, tour, q)) for q in range(3)]; [f.start() for f in F]; avant_ = len(confirmes); fin = time.time() + 20
+        while len(confirmes) < avant_ + 10 and time.time() < fin: time.sleep(.02)
+        if tour == 1: copie = Path(tempfile.mkdtemp()) / "t.db"; s, c = sqlite3.connect(d / "t.db"), sqlite3.connect(copie); s.backup(c); s.close(); c.close(); promis = dict(confirmes)
+        time.sleep(random.random() / 5); p.send_signal(signal.SIGKILL); p.wait(); [f.join() for f in F]; saine(d / "t.db"); con = sqlite3.connect(d / "t.db"); la = {t for t, in con.execute("SELECT texte FROM versions")}; con.close(); assert len(confirmes) >= avant_ + 10 and confirmes.keys() <= la, confirmes.keys() - la
+    p, u = servir(); assert "Tour 3" in navigateur(u)("/p/1/apercu", dict(texte="Tour 3")).read().decode(); p.kill(); p.wait(); con = sqlite3.connect(d / "t.db"); assert "redémarrage" in valeur(con, "SELECT etat FROM guides WHERE nom='g'")
+    for x in ("figures", "donnees"): shutil.copytree(d / x, copie.with_name(x))
+    saine(copie); c = A.ouvrir(copie); A.app.config["DB"] = str(copie); assert "Tour 0" in "".join(t for t, in c.execute("SELECT texte FROM versions")) and Client("i").lire("/p/1/export.html").status_code == 200
+    return f"{points} points d'arrêt, serveur tué 4 fois, {len(confirmes)} enregistrements confirmés et retrouvés"
+
+
+
+# ---------- word
+NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main", "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "m": "http://schemas.openxmlformats.org/officeDocument/2006/math", "a": "http://schemas.openxmlformats.org/drawingml/2006/main", "c": "http://schemas.openxmlformats.org/drawingml/2006/chart",
+      "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006", "wps": "http://schemas.microsoft.com/office/word/2010/wordprocessingShape", "v": "urn:schemas-microsoft-com:vml", "o": "urn:schemas-microsoft-com:office:office"}
+RACINE = " ".join(f'xmlns:{k}="{u}"' for k, u in NS.items())
+def r_(t, pr=""): return f'<w:r><w:rPr>{pr}</w:rPr><w:t xml:space="preserve">{t}</w:t></w:r>'
+def p_(x, pr=""): return f"<w:p><w:pPr>{pr}</w:pPr>{x}</w:p>"
+def tc(x): return f"<w:tc><w:tcPr/>{x}</w:tc>"
+def sdt(x): return f"<w:sdt><w:sdtPr/><w:sdtContent>{x}</w:sdtContent></w:sdt>"
+def boite(t): return f'<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent>{p_(r_(t))}</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>{p_(r_(t))}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>'
+def rezip(octets, **parts):
+    """Le même docx, avec des morceaux remplacés ou ajoutés ; dans les noms, « __ » vaut « / »."""
+    b, s = io.BytesIO(), zipfile.ZipFile(io.BytesIO(octets)); parts = {k.replace("__", "/"): x if isinstance(x, bytes) else x.encode() for k, x in parts.items()}
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in s.namelist():
+            if n not in parts: z.writestr(n, s.read(n))
+        for n, x in parts.items(): z.writestr(n, x)
+    return b.getvalue()
+
+
+def zipfile_de(parts):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z: [z.writestr(n, o) for n, o in parts.items()]
+    return b.getvalue()
+
+
+# (où Word range ce texte, ce qu'il écrit, le mot à suivre, ce qu'il devient : « repris » dans le texte, « dit » dans les avertissements, « ôté » parce que la personne l'a supprimé)
+ENDROITS = [
+    ("mot coupé en morceaux", p_(r_("mor") + "<w:proofErr w:type='spellStart'/>" + r_("celé")), "morcelé", "repris"), ("ajout suivi", p_(f"<w:ins w:id='1' w:author='B'>{r_('ajoutsuivi')}</w:ins>"), "ajoutsuivi", "repris"),
+    ("suppression suivie", p_(r_("reste") + "<w:del w:id='2' w:author='B'><w:r><w:delText>supprimé</w:delText></w:r></w:del>"), "supprimé", "ôté"), ("déplacement, arrivée", p_(f"<w:moveTo w:id='3' w:author='B'>{r_('déplacéici')}</w:moveTo>"), "déplacéici", "repris"),
+    ("déplacement, départ", p_(r_("reste") + f"<w:moveFrom w:id='4' w:author='B'>{r_('déplacédelà')}</w:moveFrom>"), "déplacédelà", "ôté"), ("lien interne", p_(f"<w:hyperlink w:anchor='x'>{r_('lieninterne')}</w:hyperlink>"), "lieninterne", "repris"),
+    ("champ simple", p_(f"<w:fldSimple w:instr='REF x'>{r_('champsimple')}</w:fldSimple>"), "champsimple", "repris"), ("champ", p_('<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>REF codechamp</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>' + r_("résultatchamp") + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'), "résultatchamp", "repris"),
+    ("contrôle de contenu dans la ligne", p_(sdt(r_("contrôleligne"))), "contrôleligne", "repris"), ("contrôle de contenu autour d'un paragraphe", sdt(p_(r_("contrôlebloc"))), "contrôlebloc", "repris"), ("balise", p_(f"<w:smartTag w:element='x'>{r_('balisée')}</w:smartTag>"), "balisée", "repris"),
+    ("cellule dans un contrôle", f"<w:tbl><w:tr>{tc(p_(r_('avant')))}{sdt(tc(p_(r_('cellulecontrôle'))))}{tc(p_(r_('après')))}</w:tr></w:tbl>", "avant | cellulecontrôle | après", "repris"), ("ligne dans un contrôle", f"<w:tbl><w:tr>{tc(p_(r_('tête')))}</w:tr>{sdt('<w:tr>' + tc(p_(r_('lignecontrôle'))) + '</w:tr>')}</w:tbl>", "lignecontrôle", "repris"),
+    ("tableau dans un tableau", f"<w:tbl><w:tr>{tc(p_(r_('dehors')) + '<w:tbl><w:tr>' + tc(p_(r_('dedans'))) + '</w:tr></w:tbl>' + p_(''))}</w:tr></w:tbl>", "dedans", "repris"),
+    ("lettre grecque par Insertion > Symbole", p_(r_("TNF-") + "<w:r><w:sym w:font='Symbol' w:char='F061'/></w:r>" + r_(" et 5 ") + "<w:r><w:sym w:font='Symbol' w:char='F06D'/></w:r>" + r_("m, p ") + "<w:r><w:sym w:font='Symbol' w:char='F0A3'/></w:r>" + r_(" 0,05")), "TNF-α et 5 μm, p ≤ 0,05", "repris"),
+    ("lettre grecque en police Symbol", p_(r_("interféron ") + r_("\uf067", "<w:rFonts w:ascii='Symbol' w:hAnsi='Symbol'/>") + r_(" libre")), "interféron γ libre", "repris"), ("symbole Unicode", p_(r_("degré ") + "<w:r><w:sym w:font='Cambria Math' w:char='2103'/></w:r>"), "degré ℃", "repris"),
+    ("pictogramme", p_(r_("coche ") + "<w:r><w:sym w:font='Wingdings' w:char='F0FC'/></w:r>"), "Wingdings", "dit"),
+    ("note de bas de page", p_(r_("Une phrase") + "<w:r><w:footnoteReference w:id='7'/></w:r>" + r_(" annotée.")), "textedelanote", "dit"), ("note de fin", p_(r_("Une autre") + "<w:r><w:endnoteReference w:id='8'/></w:r>"), "textedefin", "dit"),
+    ("équation dans la ligne", p_(r_("soit ") + "<m:oMath><m:r><m:t>équationligne</m:t></m:r></m:oMath>"), "équationligne", "dit"), ("équation seule", p_("<m:oMathPara><m:oMath><m:r><m:t>équationbloc</m:t></m:r></m:oMath></m:oMathPara>"), "équationbloc", "dit"),
+    ("zone de texte", p_(r_("autour") + boite("textedelazone")), "textedelazone", "dit"), ("graphique", p_("<w:r><w:drawing><a:graphic><a:graphicData><c:chart r:id='rId901'/></a:graphicData></a:graphic></w:drawing></w:r>"), "Graphique", "dit"), ("objet incorporé", p_("<w:r><w:object><v:shape><v:imagedata r:id='rId902'/></v:shape><o:OLEObject ProgID='Excel.Sheet.12'/></w:object></w:r>"), "Objet incorporé", "dit"),
+    ("document incorporé", "<w:altChunk r:id='rId903'/>", "Document incorporé", "dit"), ("souligné", p_(r_("soulignée", "<w:u w:val='single'/>")), "souligné", "dit"), ("surligné", p_(r_("jaune", "<w:highlight w:val='yellow'/>")), "surligné", "dit"), ("barré", p_(r_("rayée", "<w:strike/>")), "barré", "dit"), ("couleur", p_(r_("rouge", "<w:color w:val='FF0000'/>")), "couleur", "dit"),
+    ("en-tête", "", "En-tête", "dit"), ("commentaire", p_("<w:commentRangeStart w:id='9'/>" + r_("commentée") + "<w:commentRangeEnd w:id='9'/><w:r><w:commentReference w:id='9'/></w:r>"), "textedubillet", "dit")]
+NOTES = {"word__footnotes.xml": f"<w:footnotes {RACINE}><w:footnote w:id='7'>{p_(r_('textede') + r_('lanote'))}</w:footnote></w:footnotes>", "word__endnotes.xml": f"<w:endnotes {RACINE}><w:endnote w:id='8'>{p_(r_('textedefin'))}</w:endnote></w:endnotes>",
+         "word__comments.xml": f"<w:comments {RACINE}><w:comment w:id='9' w:author='B'>{p_(r_('textedubillet'))}</w:comment></w:comments>", "word__header1.xml": f"<w:hdr {RACINE}>{p_(r_('titre courant'))}</w:hdr>"}
+RETORS = ["Un paragraphe simple, avec une espace insécable\u00a0: «\u00a0oui\u00a0».", "Du **gras**, de l'*italique*, du ***gras italique***, du `code_a_tirets` et un [lien](https://exemple.org/a_b?c=d&e=f).", "p < 0,05 ; 5 > 3 ; a_b_c ; R² = 0,9 ; 10⁻³ ; H₂O ; α, β, μm ; 50 % ; a\\*b ; 3 \\* 4 \\* 5 ; # dièse.",
+          "Une référence [@landis1977], deux [@landis1977; @khong2016], la [@fig:deroule].", "Une ligne\\\nsuivie d'une autre.", "- un\n- deux, *penché*\n- trois", "- un\n  - un et demi\n- deux", "3. trois\n4. quatre", "> Une citation.", "### Un sous-titre", "1\\. n'est pas une liste, \\# n'est pas un titre.",
+          "| Groupe | n | p |\n|:---|---:|:---:|\n| A\\|B | 12 | **0,03** |\n| C | *x* | [@landis1977] |", "---", "<b>balise</b> écrite telle quelle, esperluette &, [crochets], {accolades}, $x^2$, ~tilde~, [^1].", "![Une vue du *seuil*](fig:dessin-1)", "Table: Un titre {#tbl:retors}", "| x |\n|---|\n| 1 |", "Le même paragraphe.", "Le même paragraphe.", "Fin."]
+
+
+def en_cache(convertir):                        # le même HTML donne le même Word : LibreOffice ne sert qu'une fois
+    C = {}
+
+    def f(html, fmt, *a, **k):
+        if (cle := (html, fmt, str(a), str(k))) not in C: C[cle] = convertir(html, fmt, *a, **k).getvalue()
+        return io.BytesIO(C[cle])
+    return f
+
+
+@famille
+def word():
+    d, con = monde(); A.document.convertir = en_cache(document.convertir); v = lambda s, *a: valeur(con, s, *a); P = dict(con.execute("SELECT titre, id FROM parties WHERE projet=1")); I, dis = Client("i"), P["Discussion"]; der = lambda p: tuple(con.execute("SELECT n, texte FROM versions WHERE partie=? ORDER BY n DESC", (p,)).fetchone())
+    con.execute("INSERT INTO versions(partie,n,texte,par,quand) VALUES(?,?,?,1,'2026-01-01T00:00:00')", (dis, der(dis)[0] + 1, "\n\n".join(RETORS))); con.commit(); n = der(dis)[0]
+    w = zipfile.ZipFile(io.BytesIO(I.lire("/p/1/export.zip").data)).read("manuscrit.docx"); x = zipfile.ZipFile(io.BytesIO(w)).read("word/document.xml").decode(); lire = lambda o, nom="m.docx": I.poster("/p/1/retour", acte="lire", fichier=(io.BytesIO(o), nom)).get_data(as_text=True)
+    alertes = lambda h: re.findall(r"<li>(.*?)</li>", h.split('<ul class="alertes">')[1].split("</ul>")[0]) if '<ul class="alertes">' in h else []
+    # rien touché, puis réenregistré par LibreOffice : aucun changement, aucun avertissement
+    assert "pas changé" in (h := lire(w)) and not alertes(h), alertes(h)
+    with tempfile.TemporaryDirectory() as t: (Path(t) / "m.docx").write_bytes(w); os.mkdir(t + "/o"); subprocess.run(["soffice", f"-env:UserInstallation=file://{t}/profil", "--headless", "--convert-to", "docx", "--outdir", t + "/o", t + "/m.docx"], check=True, capture_output=True, timeout=120); assert "pas changé" in (h := lire((Path(t) / "o" / "m.docx").read_bytes())) and not alertes(h), h[-3000:]
+
+    # chaque paragraphe retouché seul : les autres reviennent au caractère près, et lui ne perd rien d'autre
+    photo = sqlite3.connect(":memory:"); con.backup(photo); L = [m for m in re.finditer(r"<w:p>(?:(?!</w:p>).)*</w:p>", x, re.S)]; i0 = next(i for i, m in enumerate(L) if ">Discussion<" in m[0]) + 1; fin = next(i for i, m in enumerate(L) if i > i0 and (">Résumé<" in m[0] or retour.MEMOIRE.split(",")[0] in m[0] and "Heading1" in m[0])); origine = A.blocs(der(dis)[1]); touches, plat = 0, lambda b: re.sub(r"\s+", " ", A.md.render(b).replace(' style="text-align:left"', ""))
+    for m in L[i0:fin]:
+        if "<w:t" not in m[0]: continue
+        k = m[0].rindex("</w:t>"); lu = re.search(r'name="retour" value="(\d+)"', h := lire(rezip(w, **{"word/document.xml": x[:m.start()] + m[0][:k] + " zébulon" + m[0][k:] + x[m.end():]}))); assert not alertes(h), (m[0][-300:], alertes(h))
+        assert I.poster("/p/1/retour", {"acte": "reprendre", "retour": lu[1], f"partie{dis}": n}).status_code == 302; rendu = A.blocs(der(dis)[1]); assert der(dis)[0] == n + 1 and len(rendu) == len(origine), rendu
+        autres = [(a, b) for a, b in zip(origine, rendu) if a != b]; assert len(autres) == 1 and "zébulon" in autres[0][1], autres; a, b = autres[0]; assert plat(b).replace(" zébulon", "") == plat(a), (a, b); touches += 1; photo.backup(con)
+    assert touches >= 25, touches
+
+    # rien ne disparaît en silence
+    neuf = lambda *E, **parts: rezip(w, **{"word/document.xml": re.sub(r"<w:document [^>]*>", lambda m: "<w:document " + " ".join(dict.fromkeys(re.findall(r'[\w:]+="[^"]*"', m[0]) + RACINE.split())) + ">", x, count=1).replace(L[fin].group(), "".join(E) + L[fin].group(), 1)}, **parts); fautes = []
+    for ou, xml, mot, sort in ENDROITS:
+        lu = retour.lire(neuf(xml, **(NOTES if "note" in ou or ou == "commentaire" else {k: NOTES[k] for k in ["word__header1.xml"] if ou == "en-tête"}))); texte, dit = "\n".join(b for t, B in lu["parties"] if t == "Discussion" for b in B), " ".join(lu["notes"])
+        if sort == "repris" and (mot not in texte or texte.count(mot) > 1) or sort == "dit" and (mot not in dit or "textede" in mot and mot in texte) or sort == "ôté" and mot in texte + dit or sort != "dit" and [x for x in lu["notes"] if "Suivi" not in x]: fautes.append(f"{ou} : « {mot} » devait être {sort} ; texte : {texte[-60:]!r} ; dit : {dit!r}")
+    assert not fautes, "\n".join(fautes)
+    h = lire(neuf(*(e[1] for e in ENDROITS), **NOTES)); assert all(mot in " ".join(alertes(h)) for _, _, mot, sort in ENDROITS if sort == "dit"), alertes(h)      # et la page le montre
+
+    # fichier abîmé, piégé ou d'un autre genre : refusé en clair, vite, sans rien toucher
+    photo.backup(con); avant = tout(con); vide = b"<w:document xmlns:w='%s'><w:body>%s</w:body></w:document>" % (NS["w"].encode(), b" " * (200 << 20)); abime, trou = bytearray(w), zipfile.ZipFile(io.BytesIO(w)).getinfo("word/document.xml").header_offset + 300; abime[trou:trou + 400] = bytes(400)
+    for nomf, o in {"coupé.docx": w[:len(w) // 2], "troué.docx": bytes(abime), "vide.docx": b"", "énorme.docx": rezip(w, **{"word/document.xml": vide}), "entité.docx": rezip(w, **{"word/document.xml": b'<!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>'}), "mal formé.docx": rezip(w, **{"word/document.xml": x[:5000]}),
+                    "chiffré.docx": bytes.fromhex("d0cf11e0a1b11ae1") + bytes(2000), "ancien.doc": bytes.fromhex("d0cf11e0a1b11ae1") + bytes(2000), "sans titre.docx": rezip(w, **{"word/document.xml": x.replace("Heading1", "BodyText")}), "tableur.docx": zipfile_de({"xl/workbook.xml": "<x/>"}), "manuscrit.pdf": b"%PDF-1.7"}.items():
+        t0 = time.time(); r = I.poster("/p/1/retour", acte="lire", fichier=(io.BytesIO(o), nomf)); assert r.status_code == 400 and 'class="alerte ko"' in r.get_data(as_text=True) and time.time() - t0 < 5, (nomf, r.status_code, time.time() - t0)
+    assert tout(con) == avant
+    # une partie supprimée, une partie renommée : dites, jamais appliquées d'office
+    debut, suite = next(m.start() for m in L if ">Matériel et méthodes<" in m[0]), next(m.start() for m in L if ">Résultats<" in m[0]); h = lire(rezip(w, **{"word/document.xml": x[:debut] + x[suite:]})); assert "Absent du fichier, laissé tel quel : Matériel et méthodes." in " ".join(alertes(h))
+    h = lire(rezip(w, **{"word/document.xml": x.replace(">Matériel et méthodes<", ">Méthodes<")})); assert "Aucune partie ne porte ce titre" in h and "Matériel et méthodes" in " ".join(alertes(h)) and not re.search(r'name="neuve\d+" value="0" checked', h)
+    return f"{touches} paragraphes retouchés un par un, {len(ENDROITS)} endroits où Word range du texte"
+
+
+
+# ---------- exports
+REFERENCE = ICI / "test_exports.json"
+
+
+def plan_docx(o):
+    """Ce qu'un lecteur voit dans le Word, une ligne par paragraphe ou rangée de tableau : style, alignement, marques, champs, images, sections. Lu sans passer par retour.py."""
+    z = zipfile.ZipFile(io.BytesIO(o)); w, r, a = ("{%s}" % NS[k] for k in "wra"); wp = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"; g_ = lambda e, n, d="": d if e is None or (x := e.find(n)) is None else x.get(w + "val", "oui")
+    X = lambda n: ET.fromstring(z.read(n)); styles = {s.get(w + "styleId"): s for s in X("word/styles.xml").iter(w + "style")}; rels = {x.get("Id"): x.get("Target") for x in X("word/_rels/document.xml.rels")}; cm = lambda v, u: round(int(v) / u, 1)
+    x = X("word/numbering.xml") if "word/numbering.xml" in z.namelist() else (); listes = {(n.get(w + "numId"), l.get(w + "ilvl")): "•" if g_(l, w + "numFmt") in ("bullet", "none") else "n." for n in (x.iter(w + "num") if len(x) else ()) for a_ in x.iter(w + "abstractNum") if a_.get(w + "abstractNumId") == g_(n, w + "abstractNumId") for l in a_.iter(w + "lvl")}
+
+    def morceaux(p):
+        out, champ = [], False
+        for e in p.iter():
+            if e.tag == w + "instrText": out.append("{" + " ".join((e.text or "").split()[:2]) + "}")
+            elif e.tag == w + "hyperlink" and e.get(r + "id"): out.append(f"[→ {rels[e.get(r + 'id')]}]")
+            elif e.tag == w + "fldChar": champ = e.get(w + "fldCharType") == "separate"
+            elif e.tag == w + "br" and e.get(w + "type") == "page": out.append("⤓")
+            elif e.tag == wp + "inline" or e.tag == wp + "anchor":
+                m = z.read("word/" + rels[next(e.iter(a + "blip")).get(r + "embed")]); t_ = e.find(wp + "extent"); im = Image.open(io.BytesIO(m)); out.append(f"[image {cm(t_.get('cx'), 360000)} × {cm(t_.get('cy'), 360000)} cm, {im.width} × {im.height} px, {hashlib.sha256(m).hexdigest()[:12]}]")
+            elif e.tag == w + "r":
+                pr = e.find(w + "rPr"); s = "".join("\n" if x.tag == w + "br" else "\t" if x.tag == w + "tab" else x.text or "" for x in e if x.tag in (w + "t", w + "tab") or x.tag == w + "br" and x.get(w + "type") != "page")
+                if champ: s = "n" if s.strip() else ""      # un numéro de page dépend des polices : le PDF le vérifie
+                haut = int(g_(pr, w + "position", "0")); marques = [m for m, v in (("g", g_(pr, w + "b", "0") not in ("0", "false")), ("i", g_(pr, w + "i", "0") not in ("0", "false")), ("haut", haut > 0 or g_(pr, w + "vertAlign") == "superscript"), ("bas", haut < 0 or g_(pr, w + "vertAlign") == "subscript"), ("code", "ource" in g_(pr, w + "rStyle"))) if v]
+                if s: out.append((tuple(marques), s))
+        L = []
+        for m in out:
+            if isinstance(m, tuple) and L and isinstance(L[-1], tuple) and L[-1][0] == m[0]: L[-1] = (m[0], L[-1][1] + m[1])
+            else: L.append(m)
+        return "".join(m if isinstance(m, str) else f"<{','.join(m[0])}>{m[1]}</>" if m[0] else m[1] for m in L)
+
+    def ligne(p):
+        pr = p.find(w + "pPr"); nom = lambda i: g_(styles.get(i), w + "name", i).lower(); jc = {"left": "", "start": "", "both": "justifié", "center": "centré", "right": "droite", "end": "droite"}.get(g_(pr, w + "jc"), ""); s = nom(g_(pr, w + "pStyle")); t_ = morceaux(p)
+        saut = "⤒ " if pr is not None and pr.find(w + "pageBreakBefore") is not None else ""; return (saut + (s + " : " if re.search("heading|quot|block text", s) else "") + (f"({jc}) " if jc else "") + (f"{'  ' * int(i)}{listes[k, i]} " if (k := g_(pr, w + "numPr/" + w + "numId", "0")) != "0" and (i := g_(pr, w + "numPr/" + w + "ilvl", "0")) else "") + t_).rstrip() if t_ or saut else ""
+
+    def section(s): p, m, n = s.find(w + "pgSz"), s.find(w + "pgMar"), s.find(w + "pgNumType"); return f"── section {g_(s, w + 'type')} : {cm(p.get(w + 'w'), 567)} × {cm(p.get(w + 'h'), 567)} cm, marges {' '.join(str(cm(m.get(w + k), 567)) for k in ('top', 'right', 'bottom', 'left'))}, début {n.get(w + 'start') if n is not None else '-'}, format {n.get(w + 'fmt') if n is not None else '-'}, pied {'oui' if s.find(w + 'footerReference') is not None else 'non'}"
+    L = []
+    for e in X("word/document.xml").find(w + "body"):
+        if e.tag == w + "tbl": L += ["| " + " | ".join(" / ".join(x for p in c.iter(w + "p") if (x := ligne(p))) for c in l.iter(w + "tc")) + " |" for l in e.iter(w + "tr")]
+        elif e.tag == w + "p":
+            if x := ligne(e): L.append(x)
+            if (s := e.find(f"{w}pPr/{w}sectPr")) is not None: L.append(section(s))
+        elif e.tag == w + "sectPr": L.append(section(e))
+    lignee, s = [], next(s for s in styles.values() if g_(s, w + "name").lower() == "body text")
+    while s is not None: lignee.append(s); s = styles.get(g_(s, w + "basedOn"))
+    trouver = lambda chemin, cle: next((v for s in lignee if (x := s.find("/".join(w + c for c in chemin.split("/")))) is not None and (v := x.get(w + cle))), None)
+    return [f"── corps {trouver('rPr/rFonts', 'ascii')} {int(trouver('rPr/sz', 'val') or 0) / 2:g} pt, interligne {int(trouver('pPr/spacing', 'line') or 0) / 240:g}"] + L
+
+
+def plan_pdf(o):
+    """Le texte du PDF, mot à mot, sans les coupures de ligne et de page ; et, à part, ce que la page montre."""
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "e.pdf"; f.write_bytes(o); lancer = lambda *c: subprocess.run([*c, str(f), *(["-"] if c[0] == "pdftotext" else [])], check=True, capture_output=True, text=True).stdout
+        pages = lancer("pdftotext", "-layout").split("\f")[:-1]; info = dict(l.split(":", 1) for l in lancer("pdfinfo").splitlines() if ":" in l); images = [x for x in (l.split() for l in lancer("pdfimages", "-list").splitlines()[2:]) if x[2] == "image"]; polices = [l.split() for l in lancer("pdffonts").splitlines()[2:]]
+    numeros = [m[1] if (m := re.search(r"(?:^|\n) *(\d+|[ivxl]+)\s*$", p)) else "" for p in pages]; une = next((i for i, n in enumerate(numeros) if n), 0)
+    corps = [re.sub(r"(?m)(^|\s{2,})\d+$", "", p) if i < une else re.sub(r"(?:^|\n) *(\d+|[ivxl]+)\s*$", "", p) for i, p in enumerate(pages)]      # les numéros du sommaire et des pieds de page se vérifient à part
+    # lettres et chiffres comptés à part : selon sa version, pdftotext colle ou non un appel en exposant au mot
+    return dict(mots=dict(sorted(collections.Counter(re.findall(r"[^\W\d_]+|\d+|[^\w\s]|_", " ".join(corps))).items())), format=info["Page size"].split("(")[-1].strip(" )"), titre=info["Title"].strip(), images=[f"{x[3]} × {x[4]} px" for x in images], polices=sorted({n for x in polices if (n := x[0].split("+")[-1]).startswith("Liberation")}), incorporees=all("yes" in x for x in polices)), numeros, pages
+
+
+@famille
+def exports():
+    d, con = monde(fin=True); I = Client("i"); P = dict(con.execute("SELECT titre, id FROM parties WHERE projet=1")); con.execute("UPDATE images SET cle='trame' WHERE projet=1 AND cle='dessin-2'"); con.execute("INSERT INTO images(projet,cle,fichier,largeur,hauteur,quand) VALUES(1,'fine','fine.png',3200,2000,'x')")
+    Image.linear_gradient("L").resize((3200, 2000)).convert("RGB").save(d / "figures" / "fine.png")
+    retors = "\n\n".join(RETORS[:-1] + ["***Gras et italique*** ensemble, et H~2~O écrit H₂O.", "![Une figure de 3 200 pixels](fig:fine)", "Voir la [@fig:fine] et le [@tbl:retors].", "Fin."]); con.execute("INSERT INTO versions(partie,n,texte,par,quand) VALUES(?,(SELECT max(n)+1 FROM versions WHERE partie=?),?,1,'2026-01-01T00:00:00')", (P["Discussion"],) * 2 + (retors,)); con.commit()
+    article = "---\ntitle: \"A small paper\"\nauthor: \"A One, B Two\"\naffiliations: \"Somewhere\"\n---\n\n# Introduction\n\nThe first [@one2020] and the last [@one2020; @two2021]. See [@fig:vue].\n\n![A view.](figures/vue.png){#fig:vue}\n\n# Methods\n\nNothing.\n"
+    b = io.BytesIO(zipfile_de({"m/manuscrit.md": article, "m/figures/vue.png": png("teal", (640, 480)), "m/references.json": json.dumps([dict(id=k, title=f"Title {k}", author=[dict(family=k[:-4].title(), given="Ann")], issued={"date-parts": [[int(k[-4:])]]}, DOI=f"10.1/{k}", **{"container-title": "J Test", "volume": "1", "page": "2-3"}) for k in ("one2020", "two2021")])}))
+    pid = int(I.poster("/nouveau", genre="article", langue="en", role="interne", titre="", nom="Ann One", fichier=(b, "m.zip")).location.split("/")[-1]); assert I.poster(f"/p/{pid}/ia", A.FORME | dict(police="Arial", taille="11", interligne="2", marge="2", justifie="non", pagination="romain", appel="[1]"), acte="forme").status_code == 302
+    vu, pages = {}, {}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(4) as E: R = {(n, f): E.submit(lambda n=n, f=f: Client("i").lire(f"/p/{n}/export.{f}").data) for n in (1, pid) for f in ("docx", "pdf")}; R = {k: x.result() for k, x in R.items()}
+    for n, nom in ((1, "thèse"), (pid, "article")): vu[nom] = {"docx": plan_docx(R[n, "docx"])}; vu[nom]["pdf"], *pages[nom] = plan_pdf(R[n, "pdf"])
+    if "--noter" in sys.argv: REFERENCE.write_text(json.dumps(vu, ensure_ascii=False, indent=0) + "\n"); return f"référence refaite : relis « git diff {REFERENCE.name} » avant de la garder"
+    vu, ref = json.loads(json.dumps(vu)), json.loads(REFERENCE.read_text()); ecarts = []
+    for nom in ref:
+        ecarts += [f"{nom}, Word : {l}" for l in difflib.unified_diff(ref[nom]["docx"], vu[nom]["docx"], "avant", "maintenant", lineterm="", n=0)]
+        for k, x in ref[nom]["pdf"].items():
+            if x != (y := vu[nom]["pdf"][k]): ecarts.append(f"{nom}, PDF, {k} : " + ", ".join(f"{m} {x.get(m, 0)} → {y.get(m, 0)}" for m in x.keys() | y.keys() if x.get(m) != y.get(m)) if isinstance(x, dict) else f"{nom}, PDF, {k} : {x} → {y}")
+    assert not ecarts, "\n".join(ecarts) + "\n\nSi ce changement est voulu : python test_solidite.py exports --noter"
+    # ce qu'une référence figée ne dit pas : numéros de page qui se suivent, première partie sur un recto, images entières
+    numeros, texte = pages["thèse"]; une = numeros.index("1"); assert une % 2 == 0 and not any(numeros[:une]) and numeros[une:] == [str(i) for i in range(1, len(numeros) - une + 1)] and "Introduction" in texte[une], numeros
+    romains, _ = pages["article"]; suite = [x for x in romains if x]; assert suite == ["i", "ii", "iii", "iv", "v", "vi", "vii"][:len(suite)] and suite, romains
+    return f"{sum(len(x['docx']) for x in vu.values())} lignes de Word, {sum(n for x in vu.values() for n in x['pdf']['mots'].values())} mots de PDF"
+
+
+if __name__ == "__main__":
+    voulues = [a for a in sys.argv[1:] if not a.startswith("--")] or [*FAMILLES]
+    if inconnues := set(voulues) - FAMILLES.keys(): sys.exit(f"famille inconnue : {', '.join(inconnues)}")
+    if len(voulues) > 1:                        # chacune son processus et sa base
+        E = {f: subprocess.Popen([sys.executable, __file__, f, *(a for a in sys.argv[1:] if a.startswith("--"))]) for f in voulues}; sys.exit(max(p.wait() for p in E.values()))
+    t = time.time(); print(f"OK, {voulues[0]} : {FAMILLES[voulues[0]]()} ({time.time() - t:.0f} s)")

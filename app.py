@@ -10,7 +10,8 @@ Un projet « demo » laisse un compte admin jouer chaque rôle. Aucune donnée p
     python app.py [--auth-db auth.db] [--db imprimatur.db] [--port 5103] [--mail-script notify.py --mail-a moi@exemple.fr] [--magos http://127.0.0.1:8200 --modele nom]
     python app.py --semer            # (re)crée la thèse fictive
 """
-import argparse, base64, difflib, hashlib, hmac, html, io, json, math, os, re, secrets, shutil, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
+import argparse, base64, difflib, hashlib, hmac, html, io, json, math, os, re, secrets, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -70,7 +71,7 @@ JALONS = [("sujet", "Sujet choisi et accepté par le coordonnateur", None, "règ
 AUTO = ("complet", "valide")
 FORME = {"police": "Times New Roman", "taille": "12", "interligne": "1.5", "marge": "2.5", "justifie": "oui", "pagination": "arabe", "appel": "exposant"}
 APPELS = {"exposant": "{}", "(1)": "({})", "[1]": "[{}]"}
-PAGINATIONS = {"arabe": "arabic", "romain": "roman", "aucune": ""}
+PAGINATIONS = {"arabe": "arabic", "romain": "lroman", "aucune": ""}
 QUALITES, ROLES_JURY = ("PU-PH", "MCU-PH", "Enseignant associé", "Praticien hospitalier", "Chef de clinique", "Autre"), ("président", "directeur de thèse", "membre")
 ROLES = {"these": {"interne": "interne", "directeur": "directeur", "relecteur": "relecteur", "lecteur": "lecture seule"}, "article": {"interne": "rédaction", "directeur": "cosignataire", "relecteur": "relecture", "lecteur": "lecture seule"}}      # cosignataire : peut valider, comme un directeur
 MOTS = {"fr": {"f": ("Figure", "figure"), "t": ("Tableau", "tableau"), "et": " et "}, "en": {"f": ("Figure", "Figure"), "t": ("Table", "Table"), "et": " and "}}
@@ -111,13 +112,30 @@ def q(sql, *a): return [dict(r) for r in bd().execute(sql, a)]
 def un(sql, *a): return next(iter(q(sql, *a)), None)
 
 
+@contextmanager
+def seul():
+    """Lire puis écrire sans que personne n'écrive entre les deux, tout ou rien. Un seul() dans un autre en fait partie : seul le plus grand valide."""
+    b = bd()
+    if b.in_transaction: yield b
+    else:
+        with b: b.execute("BEGIN IMMEDIATE"); yield b
+
+
 def ecrire(sql, *a):
-    with bd() as c:
-        return c.execute(sql, a).lastrowid
+    with seul() as b: return b.execute(sql, a).lastrowid
 
 
 def ecrire_si(sql, *a):
-    with bd() as b: return b.execute(sql, a).rowcount
+    with seul() as b: return b.execute(sql, a).rowcount
+
+
+def poser(chemin, octets):
+    """Écrit un fichier entier ou pas du tout : celui qui porte déjà ce nom peut servir à un autre manuscrit."""
+    chemin.parent.mkdir(exist_ok=True, mode=0o700); d, x = tempfile.mkstemp(prefix=".", dir=chemin.parent)
+    try:
+        with os.fdopen(d, "wb") as f: f.write(octets); f.flush(); os.fsync(d)
+        os.replace(x, chemin)
+    except BaseException: os.unlink(x); raise
 
 
 def maintenant(): return datetime.now().isoformat(timespec="seconds")
@@ -161,7 +179,7 @@ def _auth():
     liaison_ = request.endpoint in ("liaison", "regler_figures") and "X-Liaison" in request.headers      # Ocularium, au nom d'un compte
     if request.method == "POST" and not liaison_:                # une requête venue du site, sinon rien
         src = urllib.parse.urlparse(request.headers.get("Origin") or request.headers.get("Referer") or "").netloc
-        if src not in {request.host, app.config["HOTE"]}: abort(403)
+        if not src or src not in {request.host, app.config["HOTE"]}: abort(403)      # « Origin: null » vient d'une page isolée : pas du site
     if request.endpoint in ("connexion", "deconnexion", "static", "invitation", "ouvrir_lien", "sortie"): return
     c = par_liaison() if liaison_ else app.config["PORTE"].qui()
     if not c: return app.config["PORTE"].refuser()
@@ -598,7 +616,7 @@ def il_y_a(s):
     return "aujourd'hui" if n <= 0 else "hier" if n == 1 else f"il y a {n} jours"
 
 
-app.jinja_env.globals.update(nouveautes=lambda: nouveautes(), SANS_TOTP=lambda: app.config["SANS_TOTP"], OCULARIUM=lambda: app.config["OCULARIUM"], jouable=jouable, VISITES=lambda: bool(app.config["VISITES"]), ROLES_=ROLES, APPELS=APPELS, nom=nom, AVIS=AVIS, jj=jj, g=g, PAGINATIONS=PAGINATIONS)
+app.jinja_env.globals.update(NON_REPRIS=retour.NON_REPRIS, nouveautes=lambda: nouveautes(), SANS_TOTP=lambda: app.config["SANS_TOTP"], OCULARIUM=lambda: app.config["OCULARIUM"], jouable=jouable, VISITES=lambda: bool(app.config["VISITES"]), ROLES_=ROLES, APPELS=APPELS, nom=nom, AVIS=AVIS, jj=jj, g=g, PAGINATIONS=PAGINATIONS)
 
 
 def page(gabarit, onglet="manuscrit", code=200, **k): return render_template(gabarit, p=g.p, onglet=onglet, m=g.m, **k), code
@@ -658,15 +676,10 @@ def ecrire_partie(pid, paid):
     if request.method == "GET":
         return page("ecrire.html", pa=pa, texte=pa["texte"], base=pa["n"], refs=refs, conflit=False)
     texte = propre(request.form.get("texte", ""))
-    if texte != pa["texte"]:
-        conflit = champ("base") != str(pa["n"])
-        if not conflit:
-            try:
-                ecrire("INSERT INTO versions(partie,n,texte,par,quand,note) VALUES(?,?,?,?,?,?)", paid, pa["n"] + 1, texte, g.m["id"], maintenant(), champ("note"))
-            except sqlite3.IntegrityError:      # deux enregistrements au même instant
-                conflit = True
-        if conflit:
-            return page("ecrire.html", pa=pa, texte=texte, base=pa["n"], refs=refs, conflit=True, code=409)
+    with seul():                                # deux enregistrements au même instant : le second voit la version du premier
+        g.pop("parties"); pa = next(x for x in parties(pid) if x["id"] == paid); conflit = texte != pa["texte"] and champ("base") != str(pa["n"])
+        if texte != pa["texte"] and not conflit: ecrire("INSERT INTO versions(partie,n,texte,par,quand,note) VALUES(?,?,?,?,?,?)", paid, pa["n"] + 1, texte, g.m["id"], maintenant(), champ("note"))
+    if conflit: return page("ecrire.html", pa=pa, texte=texte, base=pa["n"], refs=refs, conflit=True, code=409)
     return redirect(f"/p/{pid}/partie/{paid}?enregistre={paid}")
 
 
@@ -691,10 +704,10 @@ def demander(pid, paid):
     p = projet(pid); pa0 = partie(pid, paid); pa = next(x for x in parties(pid) if x["id"] == paid)
     qui = next((m for m in g.membres if m["role"] in ("directeur", "relecteur") and str(m["id"]) == champ("relecteur")), None) if g.m["role"] == "interne" else g.m
     if not qui or not pa["n"]: abort(400)
-    r = next((r["id"] for r in pa["attente"] if r["relecteur"] == qui["id"]), None)
-    if not r:
-        r = ecrire("INSERT INTO relectures(partie,n,relecteur,demandee) VALUES(?,?,?,?)", paid, pa["n"], qui["id"], maintenant())
-        if g.m["role"] == "interne":
+    with seul():
+        r = (un("SELECT id FROM relectures WHERE partie=? AND relecteur=? AND rendue IS NULL", paid, qui["id"]) or {}).get("id"); neuve = not r
+        if neuve: r = ecrire("INSERT INTO relectures(partie,n,relecteur,demandee) VALUES(?,?,?,?)", paid, pa["n"], qui["id"], maintenant())
+        if neuve and g.m["role"] == "interne":
             mail(p, qui, f"Relecture demandée : {pa0['titre']}", f"{g.m['nom']} te demande de relire « {pa0['titre']} », version {pa['n']}.", f"/p/{pid}/relecture/{r}")
     return redirect(f"/p/{pid}/partie/{paid}" if g.m["role"] == "interne" else f"/p/{pid}/relecture/{r}")
 
@@ -766,17 +779,23 @@ def retirer(pid, rid, cid):
 def rendre_relecture(pid, rid):
     p, r = ma_relecture(pid, rid); avis = champ("avis"); C = q("SELECT * FROM commentaires WHERE relecture=?", rid)
     if r["rendue"] or avis not in AVIS or (avis == "valide" and g.m["role"] != "directeur"): abort(400)
-    ecrire("UPDATE relectures SET rendue=?, avis=?, resume=? WHERE id=? AND rendue IS NULL", maintenant(), avis, champ("resume"), rid)
-    for i in (m for m in g.membres if m["role"] == "interne"):
-        n = len(C); s = "s" if n > 1 else ""
-        mail(p, i, f"{r['titre']} : {AVIS[avis]}", f"{g.m['nom']} a relu « {r['titre']} », version {r['n']}.\nAvis : {AVIS[avis]}. {n or 'Aucun'} commentaire{s}, dont {sum(bool(c['propose']) for c in C)} avec correction proposée."
-             + (f"\n\n« {champ('resume')} »" if champ("resume") else ""), f"/p/{pid}/partie/{r['partie']}")
+    with seul():
+        neuve = ecrire_si("UPDATE relectures SET rendue=?, avis=?, resume=? WHERE id=? AND rendue IS NULL", maintenant(), avis, champ("resume"), rid)      # un double clic n'envoie qu'un mail
+        for i in (m for m in g.membres if m["role"] == "interne" and neuve):
+            n = len(C); s = "s" if n > 1 else ""
+            mail(p, i, f"{r['titre']} : {AVIS[avis]}", f"{g.m['nom']} a relu « {r['titre']} », version {r['n']}.\nAvis : {AVIS[avis]}. {n or 'Aucun'} commentaire{s}, dont {sum(bool(c['propose']) for c in C)} avec correction proposée."
+                 + (f"\n\n« {champ('resume')} »" if champ("resume") else ""), f"/p/{pid}/partie/{r['partie']}")
     return redirect(f"/p/{pid}/partie/{r['partie']}")
 
 
 @app.post("/p/<int:pid>/commentaire/<int:cid>")
 def repondre(pid, cid):
-    projet(pid); c = un("""SELECT c.*, r.partie, r.n, r.relecteur, v.texte vt FROM commentaires c JOIN relectures r ON r.id=c.relecture JOIN parties pa ON pa.id=r.partie
+    projet(pid)
+    with seul(): return _repondre(pid, cid)      # le texte et la remarque changent ensemble
+
+
+def _repondre(pid, cid):
+    c = un("""SELECT c.*, r.partie, r.n, r.relecteur, v.texte vt FROM commentaires c JOIN relectures r ON r.id=c.relecture JOIN parties pa ON pa.id=r.partie
                            JOIN versions v ON v.partie=r.partie AND v.n=r.n WHERE c.id=? AND pa.projet=? AND r.rendue IS NOT NULL""", cid, pid) or abort(404)
     acte, texte = champ("acte"), champ("texte"); pa = next(x for x in parties(pid) if x["id"] == c["partie"])
     if acte in ("accepter", "traiter", "refuser"):
@@ -863,11 +882,12 @@ def regler_refs(pid):
             assert items and all(isinstance(c, dict) and titre(c) for c in items); [vancouver(c) for c in items]
         except Exception: return redirect(ici + "?souci=json")
     else: abort(400)
-    prises = {r["cle"] for r in q("SELECT cle FROM refs WHERE projet=?", pid)}; dois = {(json.loads(r["csl"]).get("DOI") or "").lower() for r in q("SELECT csl FROM refs WHERE projet=?", pid)} - {""}
-    for c in items:
-        if (c.get("DOI") or "").lower() in dois: continue
-        k = cle_libre(c, prises); prises.add(k); dois.add((c.get("DOI") or "").lower()); dois.discard("")
-        ecrire("INSERT INTO refs(projet,cle,csl) VALUES(?,?,?)", pid, k, json.dumps(c, ensure_ascii=False))
+    with seul():
+        prises = {r["cle"] for r in q("SELECT cle FROM refs WHERE projet=?", pid)}; dois = {(json.loads(r["csl"]).get("DOI") or "").lower() for r in q("SELECT csl FROM refs WHERE projet=?", pid)} - {""}
+        for c in items:
+            if (c.get("DOI") or "").lower() in dois: continue
+            k = cle_libre(c, prises); prises.add(k); dois.add((c.get("DOI") or "").lower()); dois.discard("")
+            ecrire("INSERT INTO refs(projet,cle,csl) VALUES(?,?,?)", pid, k, json.dumps(c, ensure_ascii=False))
     return redirect(ici)
 
 
@@ -913,10 +933,11 @@ def ajouter_image(pid, octets, nomf, um=None, recette=None, source=None):
         ext = {"PNG": "png", "JPEG": "jpeg"}[genre]
     except Exception: return None
     if app.config["VISITES"] and sum(f.stat().st_size for f in dossier_images().glob("*")) + len(octets) > 40 << 20: return None
-    fichier = f"{hashlib.sha256(octets).hexdigest()[:24]}.{ext}"; dossier_images().mkdir(exist_ok=True); (dossier_images() / fichier).write_bytes(octets)
-    debut = re.sub(r"[^\w-]+", "-", simple(nomf).replace(" ", "-")).strip("-")[:40] or "image"; cle, n = debut, 1; prises = {r["cle"] for r in q("SELECT cle FROM images WHERE projet=?", pid)}
-    while cle in prises: n += 1; cle = f"{debut}-{n}"
-    ecrire("INSERT INTO images(projet,cle,fichier,largeur,hauteur,quand,um_px,recette,source) VALUES(?,?,?,?,?,?,?,?,?)", pid, cle, fichier, l, h, maintenant(), um, recette, source); g.pop("images", None)
+    fichier = f"{hashlib.sha256(octets).hexdigest()[:24]}.{ext}"; poser(dossier_images() / fichier, octets)
+    with seul():
+        debut = re.sub(r"[^\w-]+", "-", simple(nomf).replace(" ", "-")).strip("-")[:40] or "image"; cle, n = debut, 1; prises = {r["cle"] for r in q("SELECT cle FROM images WHERE projet=?", pid)}
+        while cle in prises: n += 1; cle = f"{debut}-{n}"
+        ecrire("INSERT INTO images(projet,cle,fichier,largeur,hauteur,quand,um_px,recette,source) VALUES(?,?,?,?,?,?,?,?,?)", pid, cle, fichier, l, h, maintenant(), um, recette, source); g.pop("images", None)
     return cle
 
 
@@ -980,9 +1001,9 @@ def verifier_depot(octets, nomf):
 
 
 def deposer(octets, nomf):
-    verifier_depot(octets, nomf); dossier_donnees().mkdir(exist_ok=True, mode=0o700)
+    verifier_depot(octets, nomf)
     if app.config["VISITES"] and sum(f.stat().st_size for D in (dossier_donnees(), dossier_images()) if D.is_dir() for f in D.glob("*")) + len(octets) > 40 << 20: raise donnees.Refus("40 Mo au plus par visite.")
-    s = hashlib.sha256(octets).hexdigest(); copie = f"{s[:24]}.{donnees.ext(nomf)}"; (dossier_donnees() / copie).write_bytes(octets); os.chmod(dossier_donnees() / copie, 0o600)
+    s = hashlib.sha256(octets).hexdigest(); copie = f"{s[:24]}.{donnees.ext(nomf)}"; poser(dossier_donnees() / copie, octets)
     return dict(copie=copie, taille=len(octets), sha=s, etat="copie figée")
 
 
@@ -1043,7 +1064,7 @@ def page_donnee(pid, did):
             else:
                 cle = t["cle"]; neuf, k = re.subn(rf"(\{{#tbl:{re.escape(cle)}\}}[^\n]*\n+)(?:\|[^\n]*(?:\n|$))+", lambda m: m[1] + md_ + "\n", texte, count=1)
                 if not k: raise donnees.Refus("Ce tableau n'est plus dans le texte.")
-            with bd() as c:
+            with seul() as c:
                 c.execute("INSERT INTO versions(partie,n,texte,par,quand,note) VALUES(?,?,?,?,?,?)", (t["partie"], n + 1, propre(neuf), g.m["id"], maintenant(), f"Tableau « {cle} » tiré de « {d['nom']} »"))
                 if acte == "tableau": c.execute("INSERT INTO tirages(donnee,partie,cle,feuille,colonnes,sha) VALUES(?,?,?,?,?,?)", (did, t["partie"], cle, t["feuille"], t["colonnes"], d["sha"]))
                 else: c.execute("UPDATE tirages SET sha=? WHERE id=?", (d["sha"], t["id"]))
@@ -1267,8 +1288,8 @@ def renommer(texte, neufs): return propre(re.sub(r"(?<=fig:)[\w.-]+", lambda m: 
 
 def verser(pid, mid, doc):
     """Verse un manuscrit lu par importer.py. Peut se relancer : une partie retouchée dans Imprimatur n'est jamais écrasée. Rend ce qui a changé."""
-    neufs, bilan = ranger(pid, doc["images"])
-    with bd() as b:
+    with seul() as b:
+        neufs, bilan = ranger(pid, doc["images"])
         R = {r["cle"]: r for r in q("SELECT * FROM refs WHERE projet=?", pid)}
         for k, c in doc["refs"]:
             c = json.dumps(c, ensure_ascii=False)
@@ -1293,6 +1314,8 @@ manuscrit.docx   à modifier dans Word. Garde le style « Titre 1 » des parties
 manuscrit.md     le même texte en Markdown, si tu préfères. Ne modifie que l'un des deux.
 figures/         les images, en pleine résolution. Une image nouvelle peut se coller dans Word ; pour la pleine résolution, ajoute-la plutôt dans Figures.
 donnees/         les données traitées. Garde le numéro au début du nom ; un fichier ajouté ici sera proposé comme donnée nouvelle.
+
+LIMITE : Word n'est repris qu'en partie. Ne reviennent pas : """ + retour.NON_REPRIS + """. Ce qui manque est listé avant d'enregistrer.
 
 Au retour, dans Imprimatur : page du manuscrit, « Reprendre mon travail ». Le Word seul suffit, ou ce dossier recompressé en zip. Rien n'est enregistré avant que tu aies vu les changements.
 """
@@ -1329,6 +1352,7 @@ def comparer(p, nomf, octets):
             if n := next((n for n in N if nu(n) == "imprimatur.json"), None): x = json.loads(z.read(n)); E, S = x["parties"], x["donnees"]
     elif nomf.lower().endswith(".md"): doc = importer.lire(octets.decode("utf-8"), None, None, cle_libre)
     else: raise donnees.Refus("Il faut le Word de travail (.docx), le Markdown (.md) ou le dossier zip. Un ancien .doc ou un PDF ne se reprend pas.")
+    if not word and not doc and not any("donnees" in n.split("/")[:-1] for n in N): raise donnees.Refus("Ni Word, ni Markdown, ni données dans ce fichier : rien à reprendre.")
     lu = word and retour.lire(word)
     if lu:
         E = lu["empreintes"] or E; notes += lu["notes"]
@@ -1377,9 +1401,11 @@ def reprendre(pid):
         if not r: return redirect(ici)
         C = comparer(p, r["nom"], r["contenu"]); note = f"Reprise de « {r['nom']} »"
         choix = [x for i, x in enumerate(C["parties"]) if champ(f"partie{x['id']}" if x["id"] else f"neuve{i}") == str(x["n"])]      # le numéro vu à l'écran : une version arrivée entre-temps n'est pas couverte sans être vue
-        neufs, _ = ranger(pid, {k: o for k, o in C["images"].items() if any(f"(fig:{k})" in x["texte"] for x in choix)}); faites = []
+        faites = []
         try:
-            with bd() as b:
+            with seul() as b:
+                if not b.execute("DELETE FROM retours WHERE id=?", (r["id"],)).rowcount: return redirect(ici)      # déjà repris dans un autre onglet
+                neufs, _ = ranger(pid, {k: o for k, o in C["images"].items() if any(f"(fig:{k})" in x["texte"] for x in choix)})
                 for x in choix:
                     paid = x["id"] or b.execute("INSERT INTO parties(projet,ordre,titre) VALUES(?,(SELECT coalesce(max(ordre),0)+1 FROM parties WHERE projet=?),?)", (pid, pid, x["titre"][:120])).lastrowid
                     faites.append(b.execute("INSERT INTO versions(partie,n,texte,par,quand,note) VALUES(?,?,?,?,?,?)", (paid, x["n"] + 1, renommer(x["texte"], neufs), g.m["id"], maintenant(), note)).lastrowid)
@@ -1389,7 +1415,6 @@ def reprendre(pid):
                     y = deposer(x["octets"], x["lieu"]) | {"vu": maintenant()}
                     if x["id"]: b.execute(f"UPDATE donnees SET {','.join(k + '=?' for k in y)} WHERE id=?", (*y.values(), x["id"]))
                     else: y |= dict(projet=pid, nom=x["nom"], nature="traitée", origine="fichier", lieu=x["lieu"], quand=maintenant()); b.execute(f"INSERT INTO donnees({','.join(y)}) VALUES({','.join('?' * len(y))})", (*y.values(),))
-                b.execute("DELETE FROM retours WHERE id=?", (r["id"],))
             return redirect(f"{ici}?fait={','.join(map(str, faites)) or 0}")
         except sqlite3.IntegrityError: souci = "Une partie vient d'être enregistrée ailleurs. Dépose le fichier une seconde fois."
         except donnees.Refus as e: souci = str(e)
@@ -1401,7 +1426,7 @@ def reprendre(pid):
         except donnees.Refus as e: souci = str(e)
         except Exception as e: app.logger.warning("retour illisible : %s", type(e).__name__); souci = "Fichier illisible. Enregistre-le de nouveau depuis Word, au format .docx."
         else:
-            with bd() as b: b.execute("DELETE FROM retours WHERE projet=? OR quand<?", (pid, (datetime.now() - timedelta(7)).isoformat())); i = b.execute("INSERT INTO retours(projet,nom,contenu,quand) VALUES(?,?,?,?)", (pid, nomf, octets, maintenant())).lastrowid
+            with seul() as b: b.execute("DELETE FROM retours WHERE projet=? OR quand<?", (pid, (datetime.now() - timedelta(7)).isoformat())); i = b.execute("INSERT INTO retours(projet,nom,contenu,quand) VALUES(?,?,?,?)", (pid, nomf, octets, maintenant())).lastrowid
             return page("retour.html", C=C, nomf=nomf, retour=i, souci=None, faites=None)
     F = request.args.get("fait"); faites = None if F is None else [v for x in F.split(",")[:60] if x.isdigit() and (v := un("SELECT v.n, v.partie, pa.titre FROM versions v JOIN parties pa ON pa.id=v.partie WHERE v.id=? AND pa.projet=?", int(x), pid))]
     return page("retour.html", C=None, souci=souci, faites=faites, code=400 if souci else 200)
@@ -1451,8 +1476,9 @@ def nouveau():
     if genre == "these":
         try: limite = jour(champ("limite")).isoformat(); visee = jour(champ("visee")).isoformat() if champ("visee") else ouvre(jour(limite) - timedelta(150)).isoformat()
         except ValueError: return refaire("Pour une thèse, donne la fin de la phase 2.")
-    with bd() as c: pid, mid = creer(c, titre_[:300], genre, langue, role, champ("nom")[:120], g.compte, champ("des")[:200] or (doc or {}).get("affiliation", ""), champ("auteurs")[:500] or (doc or {}).get("auteurs", ""), limite, visee, vide=not doc)
-    if doc: verser(pid, mid, doc)
+    with seul() as c:
+        pid, mid = creer(c, titre_[:300], genre, langue, role, champ("nom")[:120], g.compte, champ("des")[:200] or (doc or {}).get("affiliation", ""), champ("auteurs")[:500] or (doc or {}).get("auteurs", ""), limite, visee, vide=not doc)
+        if doc: verser(pid, mid, doc)
     return redirect(f"/p/{pid}")
 
 
@@ -1477,7 +1503,7 @@ def page_comptes():
     lien, pour = None, None
     if request.method == "POST":
         acte, c = champ("acte"), un("SELECT * FROM comptes WHERE id=?", request.form.get("id", 0, int))
-        with bd() as b:
+        with seul() as b:
             if acte == "creer" and champ("nom"): i = nouveau_compte(b, champ("nom")[:120], champ("genre") == "partage"); lien, pour = inviter(b, i), champ("nom")
             elif acte == "lien" and c: lien, pour = inviter(b, c["id"]), c["nom"]
             elif acte == "actif" and c: b.execute("UPDATE comptes SET actif=1-actif, lien=NULL WHERE id=?", (c["id"],))
@@ -1649,8 +1675,10 @@ def regler_permis(pid):
         d = json.loads(p["pieces"]); d[champ("piece")] = None if d.get(champ("piece")) else maintenant(); ecrire("UPDATE projets SET pieces=? WHERE id=?", json.dumps(d), pid); return redirect(ici + "#pieces")
     if acte != "demander" or g.m["role"] != "interne": abort(400)
     if p["permis"] or not all(c[0] for c in conditions(p)): abort(409)
-    ecrire("UPDATE projets SET permis=? WHERE id=?", maintenant(), pid); ecrire("UPDATE jalons SET fait=? WHERE projet=? AND cle='permis'", maintenant(), pid)
-    mail(p, {"nom": "Scolarité du 3e cycle", "role": "scolarité"}, "Demande de permis d'imprimer", f"{g.m['nom']} demande le permis d'imprimer pour « {p['titre']} », soutenance visée le {fr(p['visee'])}.\n\nPièces : permis signé par le président du jury, page de couverture avec le jury, résumé et mots-clés, rapport du président, adresses des membres du jury.", ici)
+    with seul():
+        if not ecrire_si("UPDATE projets SET permis=? WHERE id=? AND permis IS NULL", maintenant(), pid): abort(409)
+        ecrire("UPDATE jalons SET fait=? WHERE projet=? AND cle='permis'", maintenant(), pid)
+        mail(p, {"nom": "Scolarité du 3e cycle", "role": "scolarité"}, "Demande de permis d'imprimer", f"{g.m['nom']} demande le permis d'imprimer pour « {p['titre']} », soutenance visée le {fr(p['visee'])}.\n\nPièces : permis signé par le président du jury, page de couverture avec le jury, résumé et mots-clés, rapport du président, adresses des membres du jury.", ici)
     return redirect(ici)
 
 

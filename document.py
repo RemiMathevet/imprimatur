@@ -6,7 +6,7 @@ import io, re, subprocess, tempfile, threading, zipfile
 from pathlib import Path
 
 PLACES = threading.BoundedSemaphore(2)       # deux conversions à la fois au plus
-PDF = 'pdf:writer_pdf_Export:{"IsSkipEmptyPages":{"type":"boolean","value":"false"},"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}'
+PDF = 'pdf:writer_pdf_Export:{"ReduceImageResolution":{"type":"boolean","value":"false"},"UseLosslessCompression":{"type":"boolean","value":"true"},"IsSkipEmptyPages":{"type":"boolean","value":"false"},"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}'
 
 
 def soffice(d, source, filtre, *plus):       # profil à part : sinon une fenêtre LibreOffice ouverte bloque la conversion
@@ -45,12 +45,13 @@ def modifier(f, fonction):
 def convertir(html, fmt, premiere=None, chiffres="arabic"):
     """premiere : nom de l'ancre qui porte la page 1."""
     html = re.sub(r' class="(titre|image|legende)[^"]*"', ' align="center"', html).replace(' class="cite"', "")      # LibreOffice ignore les classes, et une classe sur <sup> lui fait perdre l'exposant
+    html = re.sub(r"<(/?)strong>", r"<\1b>", re.sub(r"<(/?)em>", r"<\1i>", html))      # en styles, LibreOffice n'en garde qu'un des deux : le gras italique devenait gras
     html = html.replace("<table>", '<table border="1" cellspacing="0" cellpadding="4" width="100%">')
     with PLACES, tempfile.TemporaryDirectory() as d:
         f = Path(d) / "m.docx"; (Path(d) / "m.html").write_text(html, encoding="utf-8"); soffice(d, "m.html", "docx", "--infilter=HTML (StarWriter)"); modifier(f, sections)
         if "§P:" in html:
             brut = f.read_bytes(); modifier(f, lambda x: champs(x, {})); soffice(d, "m.docx", PDF)               # premier passage : où tombe chaque ancre
             P = {m[2]: int(m[1]) for m in re.finditer(r'^\s*(\d+) \[.*\] "(.+)"$', subprocess.run(["pdfinfo", "-dests", f"{d}/m.pdf"], check=True, capture_output=True, text=True).stdout, re.M)}
-            un = P.get(premiere, 1); f.write_bytes(brut); modifier(f, lambda x: champs(x, {k: romain(p - un + 1) if chiffres == "roman" else str(p - un + 1) for k, p in P.items()}))
+            un = P.get(premiere, 1); f.write_bytes(brut); modifier(f, lambda x: champs(x, {k: romain(p - un + 1) if chiffres == "lroman" else str(p - un + 1) for k, p in P.items()}))
         if fmt == "pdf": soffice(d, "m.docx", PDF)
         return io.BytesIO((Path(d) / f"m.{fmt}").read_bytes())

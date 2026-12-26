@@ -1,6 +1,7 @@
 {% extends "base.html" %}{% block titre %}Reprendre mon travail{% endblock %}{% block corps %}<h1>Reprendre mon travail</h1>{% if souci %}<p class="alerte ko">{{ souci }}</p>{% endif %}
 {% if faites is not none %}<div class="alerte ok">{% if faites %}Repris.<ul>{% for v in faites %}<li><a href="/p/{{ p.id }}/partie/{{ v.partie }}">{{ v.titre }}, version {{ v.n }}</a>{% if v.n>1 %}, <a href="/p/{{ p.id }}/partie/{{ v.partie }}/diff?de={{ v.n-1 }}&amp;a={{ v.n }}">ce qui change</a>{% endif %}</li>{% endfor %}</ul>{% else %}Aucune partie changée.{% endif %}</div>{% endif %}
 {% if not C %}<p>Dépose le Word de travail modifié, le Markdown, ou le dossier zip. Tu vois d’abord ce qui change, partie par partie. Rien n’est enregistré avant ton accord.</p>
+<p class="alerte att"><b>Word n’est repris qu’en partie.</b> Ne reviennent pas : {{ NON_REPRIS }}. L’étape suivante liste ce qui manque, avec son texte.</p>
 <form method="post" enctype="multipart/form-data" class="depot" data-depot><label for="fichier">Glisse le fichier ici, ou choisis-le (.docx, .md, .zip)</label><input type="file" id="fichier" name="fichier" accept=".docx,.md,.zip" required><button class="fort" name="acte" value="lire">Voir ce qui change</button></form>
 <p class="doux">Pas encore de dossier ? <a href="/p/{{ p.id }}/export.zip">Emporte-le</a> : Word, Markdown, figures et données traitées. Ni données brutes, ni nominatives.</p>
 {% else %}<p>Fichier : <b>{{ nomf }}</b></p>{% if C.notes %}<ul class="alertes">{% for n in C.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}

@@ -8,12 +8,22 @@ import xml.etree.ElementTree as ET
 W, R_, A_ = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}", "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}", "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 MEMOIRE = "Références, pour mémoire"                     # dernière partie du Word de travail, jamais relue
 HAUT, BAS = str.maketrans("0123456789+-−=()n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁿ"), str.maketrans("0123456789+-−=()", "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎")
+NON_REPRIS = "notes de bas de page et de fin, équations, zones de texte, graphiques, objets incorporés, en-têtes, couleurs, soulignés, mise en page"      # montré partout où l'on emporte ou reprend un Word
+MISES = {"u": "souligné", "highlight": "surligné", "strike": "barré", "dstrike": "barré", "color": "couleur", "smallCaps": "petites capitales", "caps": "capitales"}
+# police Symbol, celle d'Insertion > Symbole : sans cette table, « 5 μm » reviendrait « 5 m »
+SYMBOL = dict(zip(range(0x20, 0x7F), " !∀#∃%&∋()∗+,−./0123456789:;<=>?≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_αβχδεφγηιϕκλμνοπθρστυϖωξψζ{|}∼")) | dict(zip(range(0xA1, 0xBD), "ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…")) | {0xCE: "∈", 0xD6: "√", 0xD7: "⋅", 0xE5: "∑"}      # table d'Unicode pour cette police
 COTES = {"right": "---:", "end": "---:", "center": ":---:"}
 
 
 def val(e, chemin, defaut=None):
     e = e.find("/".join(W + x for x in chemin.split("/"))) if e is not None else None
     return defaut if e is None else e.get(W + "val", "true")
+
+
+def symbole(police, n):
+    """Caractère d'une police à symboles ; « � » quand on ne sait pas lequel."""
+    prive = 0xF000 <= n < 0xF100
+    return SYMBOL.get(n - 0xF000 if prive else n, "\ufffd") if police.lower() == "symbol" else "\ufffd" if prive else chr(n)
 
 
 def oui(pr, n): return val(pr, n, "0") not in ("0", "false", "none")
@@ -37,6 +47,7 @@ class Mot:
 
     def xml(self, n):
         if n not in self.z.namelist(): return ET.Element("vide")
+        if self.z.getinfo(n).file_size > 40 << 20: raise ValueError("morceau trop gros")      # le texte d'une thèse en fait un ou deux Mo ; 300 Mo de vide compressé rempliraient la mémoire
         o = self.z.read(n)
         if b"<!DOCTYPE" in o or b"<!ENTITY" in o: raise ValueError("document refusé")      # Word n'en écrit jamais
         return ET.fromstring(o)
@@ -50,15 +61,17 @@ class Mot:
                 M = [*self.morceaux(x, cellule)]; u = self.liens.get(x.get(R_ + "id"), "") if x.get(R_ + "id") else ""
                 yield from ([("", f"[{joindre(M)}]({u})", True)] if re.match(r"(https?|mailto):", u) and M else M)
             elif t == "r":
-                pr = x.find(W + "rPr"); s = self.styles.get(val(pr, "rStyle"), ("",))[0]; v = val(pr, "vertAlign", "")
+                pr = x.find(W + "rPr"); police = next((p for f in x.iter(W + "rFonts") if (p := f.get(W + "ascii") or f.get(W + "hAnsi"))), ""); s = self.styles.get(val(pr, "rStyle"), ("",))[0]; v = val(pr, "vertAlign", "")
                 marque = "*" * (2 * (oui(pr, "b") or s == "strong") + (oui(pr, "i") or s == "emphasis")) + "`" * (s in ("source text", "html code", "verbatim char"))
                 for y in x:
                     k = y.tag.removeprefix(W)
-                    if k == "t": c = y.text or ""; T = {"superscript": HAUT, "subscript": BAS}.get(v, {}); yield marque, c.translate(T) if T and all(ord(q) in T for q in c) else c, False
+                    if k == "t": c = re.sub(r"[\uf000-\uf0ff]", lambda m: symbole(police, ord(m[0])), y.text or ""); T = {"superscript": HAUT, "subscript": BAS}.get(v, {}); yield marque, c.translate(T) if T and all(ord(q) in T for q in c) else c, False
+                    elif k == "sym": yield marque, symbole(y.get(W + "font") or "", int(y.get(W + "char") or "f000", 16)), False
                     elif k in ("tab", "ptab"): yield marque, " ", False
                     elif k in ("br", "cr") and y.get(W + "type") in (None, "textWrapping"): yield "", " " if cellule else "\\\n", True
                     elif k == "noBreakHyphen": yield marque, "\u2011", False
                     elif k not in ("rPr", "instrText", "delText"): yield from (("image", c, True) for i in dict.fromkeys(b.get(R_ + "embed") for b in y.iter(A_ + "blip")) if (c := self.liens.get(i)))
+            elif t.endswith("}AlternateContent"): yield from self.morceaux(x[:1], cellule)      # deux écritures du même contenu : la première
             elif t not in ("commentRangeStart", "commentRangeEnd", "bookmarkStart", "bookmarkEnd", "proofErr"): yield from self.morceaux(x, cellule)
 
     def style(self, p): return self.styles.get(val(p, "pPr/pStyle"), ("", 0, (None, None)))
@@ -85,10 +98,10 @@ class Mot:
 
     def tableau(self, t):
         L, cotes = [], []
-        for l in t.findall(W + "tr"):
+        for l in enfants(t, ("tr",)):
             if l.find(f"{W}trPr/{W}del") is not None: continue
             C = []; cotes = []
-            for c in l.findall(W + "tc"):
+            for c in enfants(l, ("tc",)):
                 suite = c.find(f"{W}tcPr/{W}vMerge"); T = "" if suite is not None and suite.get(W + "val") != "restart" else " ".join(x for p in c.iter(W + "p") if (x := joindre([m for m in self.morceaux(p, True) if m[0] != "image"])))
                 larg = int(val(c, "tcPr/gridSpan", "1")); C += [T.replace("|", "\\|")] + [""] * (larg - 1); cotes += [COTES.get(val(c.find(W + "p"), "pPr/jc", ""), "---")] * larg
             L.append(C)
@@ -96,10 +109,10 @@ class Mot:
         return "\n".join("|" + "".join(f"{c}|" if n == 1 else f" {c} |" if c else " |" for c in l) for n, l in enumerate(L))
 
 
-def enfants(corps):                                       # un sommaire ou un contrôle de contenu enveloppe des paragraphes
+def enfants(corps, noms=("p", "tbl")):                    # un sommaire ou un contrôle de contenu enveloppe des paragraphes, des lignes, des cellules
     for e in corps:
-        if e.tag in (W + "p", W + "tbl"): yield e
-        elif e.tag in (W + "sdt", W + "sdtContent", W + "ins", W + "customXml"): yield from enfants(e)
+        if e.tag in {W + n for n in noms}: yield e
+        elif e.tag in (W + "sdt", W + "sdtContent", W + "ins", W + "customXml"): yield from enfants(e, noms)
 
 
 def joindre(M):
@@ -115,6 +128,30 @@ def joindre(M):
         elif t: G.append([marque, t])
     out = "".join(t if not m or not t.strip() else re.sub(r"^(\s*)(.*?)(\s*)$", lambda x: x[1] + m + x[2] + m + x[3], t, flags=re.S) for m, t in G)
     return out.strip().removesuffix("\\").strip()
+
+
+def pertes(m, corps):
+    """Ce que ce Word contient et qui ne sera pas repris : où, et le texte, pour pouvoir le recopier à la main."""
+    texte = lambda e: " ".join("".join(x.text or "" for x in e.iter() if x.tag.endswith("}t")).split())[:300]; out, mises, titre = [], set(), ""
+    N = {(k, n.get(W + "id")): texte(n) for k in ("footnote", "endnote") for n in m.xml(f"word/{k}s.xml").iter(W + k)}
+    dire = lambda quoi, t="": out.append(f"{quoi}{f', dans « {titre} »' if titre else ''}{f' : « {t} »' if t else '.'}")
+    for e in enfants(corps, ("p", "tbl", "altChunk")):
+        if e.tag == W + "p" and m.style(e)[1] == 1: titre = texte(e)
+        if titre.startswith(MEMOIRE): break
+        if e.tag == W + "altChunk": dire("Document incorporé non repris"); continue
+        for x in e.iter():
+            k = x.tag.split("}")[-1]
+            if k == "footnoteReference": dire("Note de bas de page non reprise", N.get(("footnote", x.get(W + "id")), ""))
+            elif k == "endnoteReference": dire("Note de fin non reprise", N.get(("endnote", x.get(W + "id")), ""))
+            elif k == "oMath": dire("Équation non reprise", texte(x))
+            elif k == "txbxContent": dire("Zone de texte non reprise", texte(x))
+            elif k == "chart": dire("Graphique non repris")
+            elif k in ("object", "imagedata"): dire("Objet incorporé non repris")
+            elif x.tag == W + "sym" and symbole(x.get(W + "font") or "", int(x.get(W + "char") or "f000", 16)) == "\ufffd": dire(f"Symbole de la police {x.get(W + 'font')} remplacé par « \ufffd »")
+            elif x.tag == W + "r" and texte(x) and (pr := x.find(W + "rPr")) is not None: mises |= {d for n, d in MISES.items() if val(pr, n, "none") not in ("none", "0", "false", "auto", "000000")}
+    if any(texte(m.xml(n)).strip(" 0123456789") for n in m.z.namelist() if re.fullmatch(r"word/(header|footer)\d*\.xml", n)): out.append("En-tête et pied de page non repris : l'export fait les siens.")
+    if mises: out.append(f"Mise en forme non reprise : {', '.join(sorted(mises))}. Le texte, lui, est repris.")
+    out = list(dict.fromkeys(out)); return out[:40] + [f"Et {len(out) - 40} autres éléments non repris."] * (len(out) > 40)
 
 
 def lire(octets):
@@ -136,10 +173,8 @@ def lire(octets):
         elif (o := re.match(r"\[(fig|tbl):([\w.-]+)\]\s*(.*)", t, re.S)): P[-1][1].append(f"![{o[3]}](fig:{o[2]})" if o[1] == "fig" else f"Table: {o[3]} {{#tbl:{o[2]}}}")
         else: P[-1][1].append(t)
     for c in m.xml("word/comments.xml").iter(W + "comment"): notes.append(f"Commentaire Word de {c.get(W + 'author') or '?'} : {' '.join(''.join(x.text or '' for x in c.iter(W + 't')).split())[:500]}")
-    tags = {x.tag for x in doc.iter()}
-    if tags & {W + "ins", W + "del"}: notes.append("Suivi des modifications : les ajouts sont pris, les suppressions appliquées.")
-    if any(x.tag == W + "footnoteReference" for x in doc.iter()): notes.append("Les notes de bas de page ne sont pas reprises.")
-    if any("officeDocument/2006/math" in x for x in tags): notes.append("Les équations de Word ne sont pas reprises.")
+    notes += pertes(m, corps if corps is not None else [])
+    if {x.tag for x in doc.iter()} & {W + "ins", W + "del", W + "moveTo", W + "moveFrom"}: notes.append("Suivi des modifications : les ajouts sont pris, les suppressions appliquées.")
     try: E = next(json.loads(p[0].text) for p in m.xml("docProps/custom.xml") if p.get("name") == "imprimatur")
     except (StopIteration, ValueError, TypeError, IndexError): E = {}
     return dict(parties=[x for x in P if not x[0].startswith(MEMOIRE)], images=neuves, empreintes=E if isinstance(E, dict) else {}, notes=notes)
@@ -153,9 +188,11 @@ def rebaser(origine, formes, recus):
     for i, F in enumerate(formes):
         if F and all(ou.get(k + d, -9) == ou.get(k, -1) + d for d in range(len(F))): debut[ou[k]] = i
         k += len(F)
-    out, j = [], 0
+    out, j, mis = [], 0, -1
     while j < len(recus):
         if (i := debut.get(j)) is None: out.append(recus[j]); j += 1; continue
-        out.append(origine[i]); j += len(formes[i])
-        while i + 1 < len(origine) and not formes[i + 1]: i += 1; out.append(origine[i])      # un trait de séparation, par exemple, ne se voit pas dans Word
+        a = i; b = i + 1; j += len(formes[i])
+        while a - 1 > mis and not formes[a - 1]: a -= 1                    # un trait de séparation, par exemple, ne se voit pas dans Word :
+        while b < len(origine) and not formes[b]: b += 1                   # il suit le paragraphe intact d'avant ou d'après
+        out += origine[a:b]; mis = b - 1
     return "\n\n".join(out)

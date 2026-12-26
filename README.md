@@ -1,5 +1,7 @@
 # Imprimatur
 
+[![tests](https://github.com/RemiMathevet/imprimatur/actions/workflows/tests.yml/badge.svg)](https://github.com/RemiMathevet/imprimatur/actions/workflows/tests.yml)
+
 Suivi de thèse et d'article pour un service : écrire, relire, tenir les délais, demander le permis d'imprimer, exporter.
 
 **Essayer** : https://imprimatur-demo.pazuzu.uk, identifiant et mot de passe `soffoet`. Thèse fictive, une copie par visiteur, effacée chaque nuit.
@@ -13,7 +15,7 @@ Suivi de thèse et d'article pour un service : écrire, relire, tenir les délai
 - **IA locale** : elle lit le guide de la faculté et propose délais et mise en forme, chaque règle avec sa phrase, vérifiée mot pour mot par le code. Une personne retient ou écarte ; l'usage est au journal. Elle n'écrit pas dans le manuscrit.
 - **Permis d'imprimer** : le bouton s'ouvre quand toutes les conditions sont remplies.
 - **Export** Word, PDF et HTML : couverture, jury, sommaire, table des figures, table des tableaux et liste des abréviations se font seuls, avec les vrais numéros de page ; ou un dossier Markdown, images et références, lisible par pandoc et par « Nouveau manuscrit ».
-- **Travailler ailleurs** : « Emporter » donne un zip avec un Word à modifier, le Markdown, les figures et les données traitées, jamais les brutes ni les nominatives. « Reprendre mon travail » lit le Word modifié (ou le zip), montre ce qui change partie par partie, puis enregistre ce qui est coché comme nouvelles versions. Un paragraphe non touché reste le même au caractère près ; une partie qui a changé entre-temps est signalée. Le suivi des modifications est appliqué, les commentaires Word sont montrés ; notes de bas de page et équations ne sont pas reprises.
+- **Travailler ailleurs** : « Emporter » donne un zip avec un Word à modifier, le Markdown, les figures et les données traitées, jamais les brutes ni les nominatives. « Reprendre mon travail » lit le Word modifié (ou le zip), montre ce qui change partie par partie, puis enregistre ce qui est coché comme nouvelles versions. Un paragraphe non touché reste le même au caractère près ; une partie qui a changé entre-temps est signalée. Le suivi des modifications est appliqué, les commentaires Word sont montrés. **Ce n'est pas une compatibilité Word complète** : voir [Limites](#limites).
 - **À voir** : une bulle prévient qui relit d'une demande, et qui écrit d'une relecture rendue, d'une réponse ou d'une version écrite par un autre. Vérifié chaque minute, page ouverte ; sur ordinateur, le navigateur peut prévenir hors de l'onglet.
 - **Liens de lecture** : pour un cosignataire ou un juré sans compte, le manuscrit en une page, 7 à 90 jours, avec ou sans les lames. Le lien se coupe d'un geste. Qui l'a peut lire.
 - **Menu Fichier** : nouveau manuscrit (vide, Markdown ou dossier exporté), archives, accès, envoi au service.
@@ -53,6 +55,7 @@ Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien 
     python app.py --admin "Prénom Nom"     # crée ton compte et affiche son lien d'activation
     python app.py                          # http://127.0.0.1:5103 ; --sans-totp : mot de passe seul
     python test_imprimatur.py              # tout est fabriqué, rien ne sort ; --sans-soffice sans LibreOffice
+    python test_solidite.py                # droits, concurrence, interruption, Word, exports ; un nom pour une seule famille
 
 `--auth-db auth.db`, facultatif : les administrateurs d'un autre site entrent avec leur mot de passe et leur TOTP, table `users(username, password, salt, role, active, totp_secret)`. Un administrateur peut jouer chaque rôle de la thèse fictive.
 `--racine-donnees /srv/donnees` : dossier où l'administrateur peut ouvrir des lectures à l'onglet Données.
@@ -65,6 +68,10 @@ Les DOI, vers Crossref et doi.org. Les demandes à l'API Zotero, si une biblioth
 Pas de données de patient ici : ni dans le texte, ni sur les images.
 
 ## Limites
+
+**Word n'est repris qu'en partie.** Reviennent : titres, paragraphes, gras, italique, exposants, indices, listes, tableaux, images collées. Ne reviennent pas : notes de bas de page et de fin, équations, zones de texte, graphiques, objets incorporés, en-têtes, couleurs, soulignés, mise en page. La page le dit avant de déposer le fichier, puis liste ce que ce Word-là contient et qui ne sera pas repris, avec le texte de chaque note ou équation. Essayé avec des fichiers de LibreOffice et des fichiers fabriqués comme Word les écrit, pas encore avec Microsoft Word lui-même. Le manuscrit lui-même n'a ni notes de bas de page ni équations.
+
+**Les références sont contrôlées, pas leur emploi.** L'outil dit si l'article existe, s'il est rétracté et si la notice est juste ; il ne dit pas s'il soutient la phrase qui le cite.
 
 Les délais livrés viennent du guide de Besançon (2025) ; ils se changent dans la page. Les mails ne partent que vers une seule adresse d'essai (`--mail-a`). Pas encore là : commentaires de l'IA sur le texte.
 
