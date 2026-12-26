@@ -1193,7 +1193,7 @@ def page_donnee(pid, did):
             if suspect(lieu): raise donnees.Refus("Le nom ou le chemin contient ce qui ressemble à un numéro d'examen ou de sécurité sociale.")
             x = deposer(f.read(), lieu); ancien = d["copie"]
             ecrire("UPDATE donnees SET lieu=?, copie=?, taille=?, sha=?, vu=? WHERE id=?", lieu, x["copie"], x["taille"], x["sha"], maintenant(), did)
-            if ancien and ancien != x["copie"] and not un("SELECT 1 FROM donnees WHERE copie=?", ancien): (dossier_donnees() / ancien).unlink(missing_ok=True)
+            if app.config["VISITES"] and ancien and ancien != x["copie"] and not un("SELECT 1 FROM donnees WHERE copie=?", ancien): (dossier_donnees() / ancien).unlink(missing_ok=True)
             return redirect(ici)
         brut = octets_de(d) if lisible else None
         if lisible: T = donnees.sain(brut, d["lieu"])
@@ -1705,7 +1705,7 @@ def reprendre(pid):
                         b.execute(f"UPDATE donnees SET {','.join(k + '=?' for k in y)} WHERE id=?", (*y.values(), x["id"]))
                         if vieux and vieux != y["copie"]: anciens.append(vieux)
                     else: y |= dict(projet=pid, nom=x["nom"], nature="traitée", origine="fichier", lieu=x["lieu"], quand=maintenant()); b.execute(f"INSERT INTO donnees({','.join(y)}) VALUES({','.join('?' * len(y))})", (*y.values(),))
-            for ancien in anciens:
+            for ancien in anciens if app.config["VISITES"] else ():      # hors démo, l'ancien fichier reste sur le disque : un remplacement par erreur se rattrape
                 if not un("SELECT 1 FROM donnees WHERE copie=?", ancien): (dossier_donnees() / ancien).unlink(missing_ok=True)
             return redirect(f"{ici}?fait={','.join(map(str, faites)) or 0}")
         except sqlite3.IntegrityError: souci = "Une partie vient d'être enregistrée ailleurs. Dépose le fichier une seconde fois."

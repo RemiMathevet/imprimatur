@@ -54,10 +54,7 @@ def demander(extrait, url, modele): return valide(envoyer(CONSIGNE, extrait, url
 
 def valide(t):
     """JSON du modèle, champs manquants ou de mauvais type écartés : rien de ce qu'il rend n'est supposé bien formé."""
-    try: d = json.loads(t[t.index("{"):t.rindex("}") + 1])
-    except (ValueError, TypeError): return {"delais": [], "forme": []}
-    if not isinstance(d, dict): return {"delais": [], "forme": []}
-    s = lambda x, *k: isinstance(x, dict) and all(isinstance(x.get(i), str) for i in k)
+    d = json.loads(t[t.index("{"):t.rindex("}") + 1]); s = lambda x, *k: isinstance(x, dict) and all(isinstance(x.get(i), str) for i in k)
     return {"delais": [x for x in d.get("delais") or [] if s(x, "libelle", "citation") and isinstance(x.get("avant_soutenance"), bool)],
             "forme": [x for x in d.get("forme") or [] if s(x, "champ", "valeur", "libelle", "citation") and x["champ"] in CHAMPS]}
 

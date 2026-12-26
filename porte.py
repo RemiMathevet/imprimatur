@@ -77,7 +77,7 @@ class Porte:
         return r
 
     def sur(self): return request.host in self.hotes
-    def ip(self): return (request.headers.get("CF-Connecting-IP") if request.remote_addr in ("127.0.0.1", "::1", None, "") else None) or request.remote_addr or "?"
+    def ip(self): return (request.headers.get("CF-Connecting-IP") if request.remote_addr in ("127.0.0.1", "::1", "<local>", None, "") else None) or request.remote_addr or "?"
     def jeton(self, c): return hashlib.sha256(f"{c['mdp']}|{c.get('totp') or ''}".encode()).hexdigest()[:24]
 
     def qui(self):

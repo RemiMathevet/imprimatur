@@ -413,11 +413,13 @@ k.post("/deconnexion", headers={"Origin": "http://localhost"}); entrer(k, "soffo
 
 # régressions audit : plages géantes, IA sans JSON, URL sans utilisateur mais avec mot de passe, remplacement + nettoyage, multi-hôtes, IP hors boucle locale, permis.docx sur article
 assert importer.lire("# Intro\n\nVoir [1-999999999].\n\n# References\n\n1. A. T. 2020.", cle_libre=lambda c, p: "r1")["parties"] == [("Intro", "Voir [1-999999999].")]
-assert ia.valide("Aucune règle trouvée.") == {"delais": [], "forme": []}
+try: ia.lire_guide("Règle. " * 9, "", "", lambda m, *_: ia.valide("Aucune règle trouvée.")); raise SystemExit("un passage du guide non lu doit se voir")
+except ValueError: pass      # la fiche affiche « échec de la lecture » : jamais « lu » avec un trou dedans
 import donnees as DN_
 assert not any(DN_.adresse_permise(u, ["http://h:1/a"]) for u in ("http://:secret@h:1/a/x.csv", "http://h:1/a/%25252e%25252e/b", "http://h:1/a/..\\b"))
 with A.app.test_request_context("/connexion", headers={"CF-Connecting-IP": "1.2.3.4"}, environ_base={"REMOTE_ADDR": "198.51.100.7"}): assert A.app.config["PORTE"].ip() == "198.51.100.7"
 with A.app.test_request_context("/connexion", headers={"CF-Connecting-IP": "1.2.3.4"}, environ_base={"REMOTE_ADDR": "127.0.0.1"}): assert A.app.config["PORTE"].ip() == "1.2.3.4"
+with A.app.test_request_context("/connexion", headers={"CF-Connecting-IP": "1.2.3.4"}, environ_base={"REMOTE_ADDR": "<local>"}): assert A.app.config["PORTE"].ip() == "1.2.3.4"      # prise Unix de la démo, vue par Werkzeug : sinon tous les visiteurs partagent une adresse
 # remplacement d'un CSV par un XLSX : extension mise à jour, fiche lisible, ancien fichier supprimé, nom suspect refusé
 import openpyxl
 wb = openpyxl.Workbook(); ws = wb.active; ws.append(["groupe", "score"]); ws.append(["a", 1]); ws.append(["b", 2]); xb = io.BytesIO(); wb.save(xb)
