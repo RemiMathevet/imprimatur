@@ -1,0 +1,54 @@
+// Confort seulement : tout marche sans, sauf l'aperçu et le brouillon local.
+const $ = (s, d = document) => d.querySelector(s);
+$("[data-auto]")?.addEventListener("change", e => e.target.form.submit());
+if ($("[data-recharge]")) setTimeout(() => location.reload(), 5000);
+const lu = $("[data-enregistre]"); if (lu) localStorage.removeItem("brouillon-" + lu.dataset.enregistre);
+
+const depot = $("[data-depot]");
+if (depot) for (const [t, on] of [["dragover", 1], ["dragleave", 0], ["drop", 0]]) depot.addEventListener(t, e => {
+  e.preventDefault(); depot.classList.toggle("dessus", !!on);
+  if (t === "drop" && e.dataTransfer.files.length) $("input[type=file]", depot).files = e.dataTransfer.files;
+});
+
+const ed = $("#editeur");
+if (ed) {
+  const z = $("#texte"), cle = "brouillon-" + ed.dataset.cle, depart = z.value, base = ed.base.value, vu = $("#apercu"), avis = $("#brouillon");
+  const garder = () => z.value === depart ? localStorage.removeItem(cle) : localStorage.setItem(cle, JSON.stringify({ base, t: z.value }));
+  const mettre = (avant, apres = "") => { // execCommand : la seule insertion qui garde l'annulation du navigateur
+    const s = z.value.slice(z.selectionStart, z.selectionEnd); z.focus();
+    if (!document.execCommand("insertText", false, avant + s + apres)) z.setRangeText(avant + s + apres, z.selectionStart, z.selectionEnd, "end");
+    if (!s && apres) z.selectionEnd = z.selectionStart -= apres.length;
+    garder();
+  };
+  const titre = () => { let n = 1; while (z.value.includes(`{#tbl:t${n}}`)) n++; return `Table:  {#tbl:t${n}}`; }; // légende laissée vide : l'aperçu la réclame en rouge
+  const bloc = t => { const i = z.value.indexOf("\n\n", z.selectionEnd), f = i < 0 ? z.value.length : i; z.setSelectionRange(f, f); mettre((z.value.trim() ? "\n\n" : "") + t); };
+  z.addEventListener("input", garder);
+  z.addEventListener("paste", e => { // cellules copiées d'un tableur : tabulations et lignes
+    const L = e.clipboardData.getData("text/plain").replace(/\r/g, "").replace(/\n$/, "").split("\n").map(l => l.split("\t"));
+    if (L.length < 2 || L[0].length < 2 || L.some(l => l.length !== L[0].length)) return;
+    e.preventDefault(); const [t, ...r] = L.map(l => "| " + l.map(c => c.trim().replace(/\|/g, "\\|")).join(" | ") + " |");
+    bloc([titre() + "\n", t, "|" + "---|".repeat(L[0].length), ...r].join("\n"));
+  });
+  const image = $("#image"), figure = k => bloc(`![](fig:${k})`);
+  $("[data-figure]").addEventListener("change", e => { const k = e.target.value; e.target.value = ""; k === "*" ? image.click() : k && figure(k); });
+  image.addEventListener("change", async () => {
+    const f = new FormData(); f.append("image", image.files[0]); image.value = "";
+    const r = await fetch(ed.dataset.figures, { method: "POST", body: f }), k = new URL(r.url).searchParams.get("ajoutee"); // la page répond par une redirection qui porte la clé
+    k ? figure(k) : ($("#refus").hidden = false);
+  });
+  const b = JSON.parse(localStorage.getItem(cle) || "null");
+  if (b && b.t !== depart) avis.hidden = false;
+  ed.addEventListener("click", async e => {
+    const d = e.target.closest("button")?.dataset; if (!d) return;
+    if (d.entoure) mettre(d.entoure, d.entoure);
+    if ("tableau" in d) bloc(`${titre()}\n\n| Colonne 1 | Colonne 2 |\n|---|---|\n| a | b |`);
+    if (d.debut) { const i = z.value.lastIndexOf("\n", z.selectionStart - 1) + 1; z.setSelectionRange(i, i); mettre(d.debut); }
+    if ("reprendre" in d) { z.value = b.t; ed.base.value = b.base; avis.hidden = true; }
+    if ("jeter" in d) { localStorage.removeItem(cle); avis.hidden = true; }
+    if ("voir" in d) {
+      if (vu.hidden) vu.innerHTML = await (await fetch(ed.dataset.apercu, { method: "POST", body: new URLSearchParams({ texte: z.value, partie: ed.dataset.partie }) })).text(); // HTML rendu et échappé par le serveur
+      vu.hidden = !vu.hidden; z.hidden = !vu.hidden; e.target.textContent = vu.hidden ? "Aperçu" : "Écrire";
+    }
+  });
+  $("[data-cite]").addEventListener("change", e => { if (e.target.value) mettre(`[@${e.target.value}]`); e.target.value = ""; });
+}

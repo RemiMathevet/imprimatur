@@ -1,0 +1,3 @@
+{% extends "base.html" %}{% import "_macros.html" as x %}{% block corps %}<h1>Manuscrits</h1>
+{% for p in P %}<section class="carte"><h2><a href="/p/{{ p.id }}">{{ p.titre }}</a></h2><p class="doux">{{ p.type }}, {{ p.des }}</p><div class="cases">{% for y in p.parties %}<a href="/p/{{ p.id }}/partie/{{ y.id }}">{{ y.titre }} {{ x.etat(y.etat) }}</a>{% endfor %}</div>
+{% if p.suivant %}<p>Prochaine échéance : {{ p.suivant.libelle }}, <b>{{ p.suivant.vise|fr }}</b>.</p>{% endif %}{% if p.alertes %}<p class="att">{{ p.alertes|length }} point{{ 's' if p.alertes|length>1 }} à surveiller</p>{% endif %}</section>{% else %}<p>Aucun manuscrit pour ce compte.</p>{% endfor %}{% endblock %}

@@ -1,0 +1,4 @@
+flask
+markdown-it-py
+pillow
+argon2-cffi

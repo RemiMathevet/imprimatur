@@ -1,0 +1,4 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>{{ p.titre }}</title>{% include "_style_doc.html" %}</head><body>
+<p class="titre" style="margin-top:6cm;font-size:{{ s.taille+10 }}pt;line-height:130%">{{ p.titre }}</p><p class="titre">{{ p.type }}, {{ p.des }}</p><p class="titre">{{ auteur }}</p>{% if p.demo %}<p class="titre ko">Thèse fictive, résultats inventés</p>{% endif %}
+{% for t, h in P %}<h1 style="page-break-before:always">{{ t }}</h1>{% if h %}{{ h }}{% else %}<p>[À écrire]</p>{% endif %}{% endfor %}
+{% if R %}<h1 style="page-break-before:always">Références</h1><ol>{% for r in R %}<li>{{ r }}</li>{% endfor %}</ol>{% endif %}{% if s.pagination %}<div title="footer"><p align="center"><sdfield type="page" subtype="random" format="{{ s.pagination }}">1</sdfield></p></div>{% endif %}</body></html>

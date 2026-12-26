@@ -1,0 +1,9 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block titre %}Imprimatur{% endblock %}</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/style.css"><script src="/static/app.js" defer></script></head><body>
+<header><a class="marque" href="/">Imprimatur</a>{% if p and p.demo and g.admin %}<form method="post" action="/p/{{ p.id }}/comme" class="role"><label for="comme">Tu joues</label>
+<select id="comme" name="membre" data-auto>{% for x in g.membres %}<option value="{{ x.id }}" {{ 'selected' if x.id==m.id }}>{{ x.role }} · {{ x.nom }}</option>{% endfor %}</select><noscript><button>ok</button></noscript></form>
+{% elif m %}<span class="doux">{{ m.nom }}, {{ m.role }}</span>{% endif %}</header>
+{% if p %}<nav>{% for cle, lien, nom_ in [('manuscrit','','Manuscrit'),('calendrier','/calendrier','Calendrier'),('figures','/figures','Figures'),('references','/references','Références'),('permis','/permis','Permis'),('ia','/ia','IA'),('mails','/mails','Mails')] %}<a href="/p/{{ p.id }}{{ lien }}" {{ 'aria-current=page' if onglet==cle }}>{{ nom_ }}</a>{% endfor %}</nav>{% endif %}
+<main>{% block corps %}{% endblock %}</main>
+{% if p and p.demo %}<footer>Maquette : personnes, lames et résultats inventés.{% if g.admin %} <form method="post" action="/p/{{ p.id }}/remettre">Remettre la thèse <button name="etat" value="debut">en cours de route</button> <button name="etat" value="fin">terminée, prête pour le permis</button></form>{% endif %}</footer>{% endif %}
+</body></html>

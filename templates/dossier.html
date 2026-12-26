@@ -1,0 +1,4 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>{{ p.titre }}</title>{% include "_style_doc.html" %}</head><body>
+{% if p.demo %}<p class="titre ko">Thèse fictive : document d’essai, sans valeur</p>{% endif %}<p class="titre">{{ p.type }}, {{ p.des }}</p><p class="titre" style="margin-top:3cm;font-size:{{ s.taille+8 }}pt;line-height:130%">{{ p.titre }}</p><p class="titre">par {{ auteur }}</p><p class="titre">Soutenance prévue le {{ p.visee|fr }}</p>
+<h2>Jury</h2><table border="1" cellspacing="0" width="100%"><tr><th>Nom</th><th>Qualité</th><th>Rôle</th><th>Mail</th></tr>{% for x in J %}<tr><td>{{ x.nom }}</td><td>{{ x.qualite }}</td><td>{{ x.role }}</td><td>{{ x.mail or '' }}</td></tr>{% else %}<tr><td colspan="4">À compléter</td></tr>{% endfor %}</table>
+<h1 style="page-break-before:always">Résumé</h1>{{ resume or 'À écrire' }}<p><b>Mots-clés :</b> {{ mc or 'à compléter' }}</p></body></html>
