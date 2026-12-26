@@ -349,6 +349,9 @@ X.poster("/parametres", taille="grande"); assert 'data-theme="lumi" data-taille=
 for faux in ('"><script>.grande', "lumi", "....", ""): assert "<script>" not in A.app.test_client().get("/connexion", headers={"Cookie": f"affichage={faux}"}).get_data(as_text=True)
 with A.app.test_request_context(headers={"Cookie": "affichage=x.grande.large.y"}): assert A.affichage() == {"theme": "auto", "taille": "grande", "largeur": "large"}
 for faux in ("//ailleurs.exemple", "https://ailleurs.exemple", "/p/1?x=//y", "javascript:x"): assert X.poster("/parametres", theme="auto", de=faux).location == "/parametres" and "Revenir au manuscrit" not in vu(X, "/parametres?de=" + faux)
+assert I.lire("/comptes").location == "/parametres#comptes" and I.lire("/destinations").location == "/parametres#dossiers" and "Zoé Essai" in vu(I, "/parametres") and "/invitation/" not in vu(I, "/parametres")
+h = I.poster("/comptes", acte="creer", nom="Passage", de="/p/1").get_data(as_text=True); i_ = un("SELECT id FROM comptes WHERE nom='Passage'"); assert "/invitation/" in h and "Lien pour Passage" in h and 'href="/p/1"' in h and I.poster("/comptes", acte="actif", id=i_, de="/p/1").location == "/parametres?de=/p/1#comptes" and I.poster("/comptes", acte="rien").status_code == 400
+h = I.poster("/destinations", nom="Essai", cible="/etc").get_data(as_text=True); assert "pas dans ceux que le serveur autorise" in h and 'value="/etc"' in h and "<details open>" in h
 h = vu(I, "/parametres"); assert "Ce serveur" in h and "/destinations" in h and "accessible" in h and all(x not in vu(X, "/parametres") for x in ("Ce serveur", "/destinations", "/comptes", str(d)))
 # chaque thème reste lisible : 4,5 pour 1 au moins, sur chaque fond ; et le sombre choisi est celui de l'appareil
 css = "".join((A.Path(A.__file__).with_name("static") / f).read_text() for f in ("style.css", "themes.css")); bloc_ = lambda s: dict(re.findall(r"--(\w+):(#\w+)", re.search(re.escape(s) + r"\{([^}]*)\}", css)[1]))

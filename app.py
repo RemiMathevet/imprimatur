@@ -1776,10 +1776,14 @@ def page_comptes():
             elif acte == "lien" and c: lien, pour = inviter(b, c["id"]), c["nom"]
             elif acte == "actif" and c: b.execute("UPDATE comptes SET actif=1-actif, lien=NULL WHERE id=?", (c["id"],))
             else: abort(400)
-        if not lien: return redirect("/comptes")
+        if lien: return page_parametres(lien=lien, pour=pour)
+    return vers("comptes")
+
+
+def liste_comptes():
     C = q("SELECT id, cle, nom, mail, lecture, admin, actif, active, lien IS NOT NULL AND lien_fin>? attend, lien_fin FROM comptes ORDER BY nom", maintenant())
     for c in C: c["ou"] = [r["titre"] for r in q("SELECT p.titre, m.compte FROM membres m JOIN projets p ON p.id=m.projet WHERE m.compte IS NOT NULL ORDER BY p.id") if c["cle"] in r["compte"].split()]
-    return libre("comptes.html", C=C, lien=lien, pour=pour)
+    return C
 
 
 @app.route("/invitation/<j>", methods=["GET", "POST"])
@@ -1872,16 +1876,26 @@ def affichage():
 def ouvert(d): return d["genre"] == "dossier" and Path(d["cible"]).is_dir() and os.access(d["cible"], os.R_OK if d["sens"] == "lecture" else os.W_OK)
 
 
+def venu(): de = request.values.get("de", ""); return de if re.fullmatch(r"/p/\d+[\w/-]*", de) else None      # le manuscrit d'où l'on vient
+
+
+def vers(ancre=""): return redirect("/parametres" + (f"?de={venu()}" if venu() else "") + (f"#{ancre}" if ancre else ""))
+
+
 @app.route("/parametres", methods=["GET", "POST"])
 def parametres():
-    de = request.values.get("de", ""); de = de if re.fullmatch(r"/p/\d+[\w/-]*", de) else None; c = app.config
     if request.method == "POST":
-        neuf = {k: champ(k) for k, C in AFFICHAGE.items() if champ(k) in C} or abort(400); r = redirect("/parametres" + (f"?de={de}" if de else ""))
-        r.set_cookie("affichage", ".".join((affichage() | neuf).values()), max_age=400 * 86400, samesite="Lax", httponly=True, secure=request.host == c["HOTE"]); return r
-    if not g.admin or c["VISITES"]: return libre("parametres.html", de=de, serveur=None, AFFICHAGE=AFFICHAGE)
+        neuf = {k: champ(k) for k, C in AFFICHAGE.items() if champ(k) in C} or abort(400); r = vers()
+        r.set_cookie("affichage", ".".join((affichage() | neuf).values()), max_age=400 * 86400, samesite="Lax", httponly=True, secure=request.host == app.config["HOTE"]); return r
+    return page_parametres()
+
+
+def page_parametres(**k):
+    c = app.config
+    if not g.admin or c["VISITES"]: return libre("parametres.html", de=venu(), serveur=None, AFFICHAGE=AFFICHAGE)
     serveur = [("Connexion", "mot de passe seul" if c["SANS_TOTP"] else "mot de passe et code"), ("IA locale", c["MODELE"] if c["MAGOS"] else "coupée"), ("Mails", "vers une seule adresse d’essai" if c["MAIL_SCRIPT"] and c["MAIL_A"] else "écrits au journal, jamais envoyés"),
                ("Visionneuse Ocularium", c["OCULARIUM"] or "non reliée"), ("Dossiers que je peux ouvrir en lecture", c["RACINES_DONNEES"]), ("Dossiers où je peux déposer", c["RACINES"])]
-    return libre("parametres.html", de=de, serveur=serveur, AFFICHAGE=AFFICHAGE, D=[d | {"ouvert": ouvert(d)} for d in q("SELECT * FROM destinations ORDER BY nom")], comptes=un("SELECT count(*) n FROM comptes WHERE actif=1")["n"])
+    return libre("parametres.html", **dict(dict(F={}, souci=None, lien=None), **k), de=venu(), serveur=serveur, AFFICHAGE=AFFICHAGE, C=liste_comptes(), racines=c["RACINES"], lectures=c["RACINES_DONNEES"], D=[d | {"ouvert": ouvert(d)} for d in q("SELECT * FROM destinations ORDER BY nom")])
 
 
 @app.route("/destinations", methods=["GET", "POST"])
@@ -1889,14 +1903,15 @@ def destinations():
     if not g.admin or app.config["VISITES"]: abort(403)
     souci = None
     if request.method == "POST":
-        if champ("acte") == "retirer": ecrire("DELETE FROM destinations WHERE id=?", request.form.get("id", 0, int)); return redirect("/destinations")
+        if champ("acte") == "retirer": ecrire("DELETE FROM destinations WHERE id=?", request.form.get("id", 0, int)); return vers("dossiers")
         c = champ("cible"); genre = "adresse" if re.match(r"https?://", c) else "dossier"; sens = "lecture" if champ("sens") == "lecture" else "envoi"
         if not champ("nom") or not c: souci = "Il manque le nom ou la cible."
         elif genre == "adresse" and (urllib.parse.urlparse(c).username or not urllib.parse.urlparse(c).hostname): souci = "Adresse à écrire sans identifiant : http://10.1.2.3/theses"
         elif genre == "dossier" and not dossier_permis(c, "RACINES_DONNEES" if sens == "lecture" else "RACINES"): souci = "Ce dossier n'est pas dans ceux que le serveur autorise."
         elif genre == "dossier" and not (Path(c).is_dir() and os.access(c, os.R_OK if sens == "lecture" else os.W_OK)): souci = "Ce dossier n'existe pas sur le serveur, ou il m'est fermé."
-        else: ecrire("INSERT INTO destinations(nom,genre,cible,sens) VALUES(?,?,?,?)", champ("nom")[:80], genre, c, sens); return redirect("/destinations")
-    return libre("destinations.html", D=q("SELECT * FROM destinations ORDER BY nom"), souci=souci, racines=app.config["RACINES"], lectures=app.config["RACINES_DONNEES"], F=request.form)
+        else: ecrire("INSERT INTO destinations(nom,genre,cible,sens) VALUES(?,?,?,?)", champ("nom")[:80], genre, c, sens)
+        if souci: return page_parametres(souci=souci, F=request.form)
+    return vers("dossiers")
 
 
 @app.route("/p/<int:pid>/envoyer", methods=["GET", "POST"])
