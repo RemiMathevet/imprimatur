@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS donnees(id INTEGER PRIMARY KEY, projet INTEGER NOT NU
 CREATE TABLE IF NOT EXISTS tirages(id INTEGER PRIMARY KEY, donnee INTEGER NOT NULL REFERENCES donnees, partie INTEGER NOT NULL REFERENCES parties, cle TEXT NOT NULL, feuille TEXT, colonnes TEXT NOT NULL, sha TEXT);
 CREATE TABLE IF NOT EXISTS comptes(id INTEGER PRIMARY KEY, cle TEXT NOT NULL UNIQUE, nom TEXT NOT NULL, mail TEXT UNIQUE, mdp TEXT, totp TEXT, attente TEXT, secours TEXT, admin INTEGER DEFAULT 0, lecture INTEGER DEFAULT 0, actif INTEGER DEFAULT 1, lien TEXT, lien_fin TEXT, cree TEXT, active TEXT);
 CREATE TABLE IF NOT EXISTS liens(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT NOT NULL, sha TEXT NOT NULL UNIQUE, lames INTEGER DEFAULT 0, par TEXT, quand TEXT NOT NULL, fin TEXT NOT NULL, vu TEXT);
+CREATE TABLE IF NOT EXISTS brouillons(partie INTEGER NOT NULL REFERENCES parties, qui TEXT NOT NULL, texte TEXT NOT NULL, base INTEGER NOT NULL, jeton TEXT NOT NULL, quand TEXT NOT NULL, PRIMARY KEY(partie,qui));
 CREATE TABLE IF NOT EXISTS lectures(membre INTEGER NOT NULL, partie INTEGER NOT NULL, quand TEXT NOT NULL, PRIMARY KEY(membre,partie));
 CREATE TABLE IF NOT EXISTS retours(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT NOT NULL, contenu BLOB NOT NULL, quand TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS articles(doi TEXT PRIMARY KEY, lu TEXT NOT NULL, texte TEXT NOT NULL, quand TEXT NOT NULL);
@@ -56,7 +57,7 @@ CREATE TABLE IF NOT EXISTS analyses(id INTEGER PRIMARY KEY, projet INTEGER NOT N
 CREATE TABLE IF NOT EXISTS guides(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT, texte TEXT, quand TEXT, etat TEXT, modele TEXT, ecartees INTEGER);
 CREATE TABLE IF NOT EXISTS regles(id INTEGER PRIMARY KEY, guide INTEGER NOT NULL REFERENCES guides, genre TEXT, champ TEXT, valeur TEXT, libelle TEXT, jours INTEGER, citation TEXT, etat TEXT NOT NULL DEFAULT 'proposée');
 """
-VERSION, AJOUTS = 8, ["images ADD source TEXT", "destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
+VERSION, AJOUTS = 9, ["images ADD source TEXT", "destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
                       "images ADD um_px REAL", "membres ADD lecture INTEGER DEFAULT 0", "images ADD recette TEXT", "images ADD stat INTEGER"]
 AVIS = {"valide": "validé", "reprendre": "à reprendre", "avis": "simple avis"}
 # ponytail: jours restants supposés par état, parties faites l'une après l'autre ; à remplacer par l'estimation de l'interne si l'alerte sonne trop ou trop peu
@@ -386,7 +387,7 @@ def places(a, b):
 def parties(pid):
     if (vu := g.get("parties")) and vu[0] == pid:
         return vu[1]
-    out = q("SELECT * FROM parties WHERE projet=? ORDER BY ordre", pid)
+    out = q("SELECT * FROM parties WHERE projet=? ORDER BY ordre", pid); miens = {b["partie"]: b["quand"] for b in q("SELECT partie, quand FROM brouillons WHERE qui=?", g.get("compte"))}
     interne = next((m["id"] for m in g.membres if m["role"] == "interne"), None); directeurs = {m["id"] for m in g.membres if m["role"] == "directeur"}
     for pa in out:
         v = un("SELECT * FROM versions WHERE partie=? ORDER BY n DESC LIMIT 1", pa["id"]) or {"n": 0, "texte": "", "quand": None}
@@ -402,7 +403,7 @@ def parties(pid):
             etat, main, depuis = ("validée", None, dernier["rendue"]) if dernier["n"] == v["n"] else ("à relire", interne, v["quand"])
         elif dernier and dernier["n"] == v["n"]:
             etat, depuis = "à reprendre", dernier["rendue"]
-        pa.update(n=v["n"], texte=v["texte"], quand=v["quand"], etat=etat, main=main, depuis=depuis, relectures=R, attente=attente,
+        pa.update(brouillon=miens.get(pa["id"]), n=v["n"], texte=v["texte"], quand=v["quand"], etat=etat, main=main, depuis=depuis, relectures=R, attente=attente,
                   ouverts=un("SELECT count(*) c FROM commentaires c JOIN relectures r ON r.id=c.relecture WHERE r.partie=? AND r.rendue IS NOT NULL AND c.etat='ouvert'", pa["id"])["c"],
                   au_directeur=any(r["relecteur"] in directeurs for r in R), mots=len(re.findall(r"\w+", v["texte"])))
     g.parties = (pid, out)
@@ -701,14 +702,29 @@ def voir_partie(pid, paid):
 @app.route("/p/<int:pid>/partie/<int:paid>/ecrire", methods=["GET", "POST"])
 def ecrire_partie(pid, paid):
     projet(pid, "interne"); partie(pid, paid); pa = next(x for x in parties(pid) if x["id"] == paid); refs = dict(refs=[r["cle"] for r in q("SELECT cle FROM refs WHERE projet=? ORDER BY cle", pid)], objets=list({f["cle"]: f | {"legende": poser_chiffres(f["legende"])} for f in figures_de(pid)}.values()), images=sorted(images(pid)), chiffres=[(f"stat:{n}.{k}", f"{v} ({DITS.get(k, k)}, calcul n° {n})") for n, a in analyses(pid).items() for k, v in a["R"]["chiffres"].items()])
+    b = un("SELECT * FROM brouillons WHERE partie=? AND qui=?", paid, g.compte)
     if request.method == "GET":
-        return page("ecrire.html", pa=pa, texte=pa["texte"], base=pa["n"], refs=refs, conflit=False)
+        return page("ecrire.html", pa=pa, texte=b["texte"] if b else pa["texte"], base=b["base"] if b else pa["n"], refs=refs, conflit=False, b=b)
     texte = propre(request.form.get("texte", ""))
     with seul():                                # deux enregistrements au même instant : le second voit la version du premier
         g.pop("parties"); pa = next(x for x in parties(pid) if x["id"] == paid); conflit = texte != pa["texte"] and champ("base") != str(pa["n"])
         if texte != pa["texte"] and not conflit: ecrire("INSERT INTO versions(partie,n,texte,par,quand,note) VALUES(?,?,?,?,?,?)", paid, pa["n"] + 1, texte, g.m["id"], maintenant(), champ("note"))
-    if conflit: return page("ecrire.html", pa=pa, texte=texte, base=pa["n"], refs=refs, conflit=True, code=409)
+        if not conflit: ecrire("DELETE FROM brouillons WHERE partie=? AND qui=?", paid, g.compte)
+    if conflit: return page("ecrire.html", pa=pa, texte=texte, base=pa["n"], refs=refs, conflit=True, b=b, code=409)
     return redirect(f"/p/{pid}/partie/{paid}?enregistre={paid}")
+
+
+@app.post("/p/<int:pid>/partie/<int:paid>/brouillon")
+def garder_brouillon(pid, paid):
+    """Ce qui se tape, gardé au fil de l'eau : ni version, ni signal aux relecteurs, et personne d'autre ne le voit.
+    jeton : l'état que ce navigateur a vu. Un autre appareil a écrit depuis : 409, rien n'est écrasé."""
+    projet(pid, "interne"); partie(pid, paid); texte = propre(request.form.get("texte", "")); jeton = ""
+    with seul():
+        b = un("SELECT jeton, quand FROM brouillons WHERE partie=? AND qui=?", paid, g.compte) or {"jeton": "", "quand": ""}; v = un("SELECT n, texte, par FROM versions WHERE partie=? ORDER BY n DESC LIMIT 1", paid) or {"n": 0, "texte": "", "par": None}
+        if champ("jeton") != b["jeton"]: return {"quand": b["quand"]}, 409
+        if champ("acte") == "jeter" or texte == v["texte"]: ecrire("DELETE FROM brouillons WHERE partie=? AND qui=?", paid, g.compte)
+        else: jeton = secrets.token_hex(8); ecrire("INSERT OR REPLACE INTO brouillons(partie,qui,texte,base,jeton,quand) VALUES(?,?,?,?,?,?)", paid, g.compte, texte, min(request.form.get("base", 0, int), v["n"]), jeton, maintenant())
+    return {"jeton": jeton, "version": v["n"], "par": nom(v["par"])}
 
 
 @app.post("/p/<int:pid>/apercu")
@@ -1964,7 +1980,7 @@ def envoyer(pid):
             etat = "déposé"
         except Exception as e: etat = f"échec ({getattr(e, 'code', '') or type(e).__name__})"
         ecrire("INSERT INTO envois(projet,vers,fichier,par,quand,etat) VALUES(?,?,?,?,?,?)", pid, d["nom"], nomf, g.m["nom"], maintenant(), etat); return redirect(f"/p/{pid}/envoyer")
-    return page("envoyer.html", "", D=D, E=q("SELECT * FROM envois WHERE projet=? ORDER BY id DESC LIMIT 20", pid))
+    return page("envoyer.html", "", BR=[x["titre"] for x in parties(pid) if x["brouillon"]], D=D, E=q("SELECT * FROM envois WHERE projet=? ORDER BY id DESC LIMIT 20", pid))
 
 
 @app.post("/p/<int:pid>/tache")

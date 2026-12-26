@@ -47,17 +47,40 @@ if (ed) {
   };
   const disposer = () => { const c = cote(); ed.classList.toggle("cote", c); vu.hidden = !c; z.hidden = false; voir.textContent = c ? "Masquer l’aperçu" : "Aperçu"; if (c) rendre(); };
   const garder = () => { if (!vu.hidden) { clearTimeout(attente); attente = setTimeout(rendre, 400); } return z.value === depart ? localStorage.removeItem(cle) : localStorage.setItem(cle, JSON.stringify({ base, t: z.value })); };
+  // brouillon : sur cet appareil à chaque frappe, sur le serveur une seconde et demie plus tard ; une seule demande à la fois, donc jamais dans le désordre
+  const etat = $("#etat"), dire = (t, grave) => { etat.textContent = t; etat.className = grave ? "alerte ko" : "doux"; }; let jeton = ed.dataset.jeton, sale = false, fini = false, encours = null, minuteur = null;
+  const envoyer = (texte, plus = {}) => fetch(ed.dataset.brouillon, { method: "POST", body: new URLSearchParams({ texte, jeton, base: ed.base.value, ...plus }), signal: AbortSignal.timeout(10000), keepalive: document.hidden && texte.length < 10000 }).catch(() => null);
+  const sauver = () => encours ??= (async () => {
+    clearTimeout(minuteur); minuteur = null;
+    while (sale && !fini) {
+      sale = false; const texte = z.value, r = await envoyer(texte);
+      if (r?.ok) {
+        const x = await r.json(); jeton = x.jeton; if (z.value === texte) localStorage.removeItem(cle);
+        x.version > +ed.base.value ? dire(`Brouillon gardé, mais ${x.par} a enregistré la version ${x.version} entre-temps : ta version te sera montrée à côté avant de la remplacer.`, 1) : dire(`Brouillon gardé à ${new Date().toLocaleTimeString("fr", { hour: "2-digit", minute: "2-digit" })}. Le bouton en fait une version.`);
+      } else if (r?.status === 409) {
+        fini = true; localStorage.setItem(cle + "-autre", JSON.stringify({ base, t: z.value })); dire("Ce texte a changé sur un autre appareil ou dans un autre onglet : ici, le brouillon n’est plus gardé sur le serveur. Recharge la page pour voir l’autre ; le tien te sera proposé.", 1);
+      } else {
+        sale = true; minuteur = setTimeout(sauver, 10000);
+        dire(`Pas gardé sur le serveur (${!r ? "connexion perdue" : r.status === 401 ? "tu es déconnecté, reconnecte-toi dans un autre onglet" : "erreur " + r.status}). Ton texte est gardé sur cet appareil ; nouvel essai toutes les dix secondes.`, 1); break;
+      }
+    }
+  })().finally(() => encours = null);
+  const tape = () => { garder(); sale = true; if (fini) localStorage.setItem(cle + "-autre", JSON.stringify({ base, t: z.value })); else minuteur ??= setTimeout(sauver, 1500); };
+  document.addEventListener("visibilitychange", () => document.hidden && sauver()); addEventListener("online", sauver);
+  document.addEventListener("keydown", e => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); sauver(); } }); // le réflexe Ctrl+S garde le brouillon, au lieu d'enregistrer la page web
+  ed.addEventListener("submit", async e => { e.preventDefault(); fini = true; clearTimeout(minuteur); garder(); await encours; ed.submit(); }); // un brouillon encore en route n'arrive pas après la version
+  addEventListener("pageshow", e => e.persisted && location.reload()); // « Précédent » ne rend pas une page périmée
   z.addEventListener("scroll", () => { if (cote()) vu.scrollTop = z.scrollTop / Math.max(1, z.scrollHeight - z.clientHeight) * (vu.scrollHeight - vu.clientHeight); });
   grand.addEventListener("change", disposer); disposer();
   const mettre = (avant, apres = "") => { // execCommand : la seule insertion qui garde l'annulation du navigateur
     const s = z.value.slice(z.selectionStart, z.selectionEnd); z.focus();
     if (!document.execCommand("insertText", false, avant + s + apres)) z.setRangeText(avant + s + apres, z.selectionStart, z.selectionEnd, "end");
     if (!s && apres) z.selectionEnd = z.selectionStart -= apres.length;
-    garder();
+    tape();
   };
   const titre = () => { let n = 1; while (z.value.includes(`{#tbl:t${n}}`)) n++; return `Table:  {#tbl:t${n}}`; }; // légende laissée vide : l'aperçu la réclame en rouge
   const bloc = t => { const i = z.value.indexOf("\n\n", z.selectionEnd), f = i < 0 ? z.value.length : i; z.setSelectionRange(f, f); mettre((z.value.trim() ? "\n\n" : "") + t); };
-  z.addEventListener("input", garder);
+  z.addEventListener("input", tape);
   z.addEventListener("paste", e => { // cellules copiées d'un tableur : tabulations et lignes
     const L = e.clipboardData.getData("text/plain").replace(/\r/g, "").replace(/\n$/, "").split("\n").map(l => l.split("\t"));
     if (L.length < 2 || L[0].length < 2 || L.some(l => l.length !== L[0].length)) return;
@@ -71,15 +94,16 @@ if (ed) {
     const r = await fetch(ed.dataset.figures, { method: "POST", body: f }), k = new URL(r.url).searchParams.get("ajoutee"); // la page répond par une redirection qui porte la clé
     k ? figure(k) : ($("#refus").hidden = false);
   });
-  const b = JSON.parse(localStorage.getItem(cle) || "null");
+  const lire = k => JSON.parse(localStorage.getItem(k) || "null"), deux = [cle, cle + "-autre"], b = deux.map(lire).find(x => x && x.t !== depart), oublier = () => { deux.forEach(k => lire(k)?.t === b.t && localStorage.removeItem(k)); avis.hidden = true; };
   if (b && b.t !== depart) avis.hidden = false;
   ed.addEventListener("click", async e => {
     const d = e.target.closest("button")?.dataset; if (!d) return;
     if (d.entoure) mettre(d.entoure, d.entoure);
     if ("tableau" in d) bloc(`${titre()}\n\n| Colonne 1 | Colonne 2 |\n|---|---|\n| a | b |`);
     if (d.debut) { const i = z.value.lastIndexOf("\n", z.selectionStart - 1) + 1; z.setSelectionRange(i, i); mettre(d.debut); }
-    if ("reprendre" in d) { z.value = b.t; ed.base.value = b.base; avis.hidden = true; if (!vu.hidden) rendre(); }
-    if ("jeter" in d) { localStorage.removeItem(cle); avis.hidden = true; }
+    if ("reprendre" in d) { z.value = b.t; ed.base.value = b.base; oublier(); tape(); }
+    if ("jeter" in d) oublier();
+    if ("abandonner" in d) { const t = z.value; sale = false; fini = true; await encours; const r = await envoyer(t, { acte: "jeter" }); if (!r?.ok) return dire("Pas de réponse du serveur : le brouillon est toujours là. Recharge la page.", 1); localStorage.setItem(cle, JSON.stringify({ base, t })); location.reload(); } // abandonné par erreur : la page rechargée propose de le reprendre
     if ("voir" in d) {
       if (grand.matches) { localStorage.setItem("cote", cote() ? "non" : "oui"); return disposer(); }
       if (vu.hidden) await rendre();
