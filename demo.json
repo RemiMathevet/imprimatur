@@ -1,0 +1,193 @@
+{
+ "nom": "Guide du thésard en médecine, Besançon, 2025",
+ "modele": "Qwen4-35B-direct",
+ "quand": "2026-12-26T11:49:22",
+ "regles": [
+  {
+   "genre": "délai",
+   "champ": null,
+   "valeur": "",
+   "libelle": "Réunir les pièces pour la demande de permis d'imprimer",
+   "jours": 28,
+   "citation": "Au plus tard 4 semaines avant la soutenance, vous devez réunir les pièces suivantes :"
+  },
+  {
+   "genre": "délai",
+   "champ": null,
+   "valeur": "",
+   "libelle": "Donner un exemplaire définitif de la thèse à chaque membre du jury",
+   "jours": 15,
+   "citation": "Attention : Un exemplaire définitif de votre thèse doit être donné à chaque membre du jury, impérativement 15 jours avant la soutenance."
+  },
+  {
+   "genre": "délai",
+   "champ": null,
+   "valeur": "",
+   "libelle": "Confirmer la réservation de la salle des thèses",
+   "jours": 30,
+   "citation": "Vous pouvez déjà réserver deux créneaux et confirmer au plus tard un mois avant."
+  },
+  {
+   "genre": "forme",
+   "champ": "autre",
+   "valeur": "15 lignes maximum",
+   "libelle": "Résumé limité à 15 lignes maximum",
+   "jours": null,
+   "citation": "le résumé rédigé par vous en 15 lignes maximum, suivi de la liste des mots clés"
+  },
+  {
+   "genre": "forme",
+   "champ": "autre",
+   "valeur": "PDF",
+   "libelle": "Fichier au format PDF",
+   "jours": null,
+   "citation": "Vous voudrez bien prévoir un fichier au format PDF."
+  },
+  {
+   "genre": "forme",
+   "champ": "autre",
+   "valeur": "recto-verso",
+   "libelle": "Impression recto-verso",
+   "jours": null,
+   "citation": "Le texte est imprimé recto-verso."
+  },
+  {
+   "genre": "forme",
+   "champ": "marge",
+   "valeur": "2.5",
+   "libelle": "Marge de 2,5 cm de chaque côté",
+   "jours": null,
+   "citation": "Laissez une marge de 2,5 cm de chaque côté"
+  },
+  {
+   "genre": "forme",
+   "champ": "interligne",
+   "valeur": "1.5",
+   "libelle": "Interligne de 1,5",
+   "jours": null,
+   "citation": "Interligne de 1,5"
+  },
+  {
+   "genre": "forme",
+   "champ": "taille",
+   "valeur": "12",
+   "libelle": "Taille de la police 12 (ou 11 selon le choix de la police)",
+   "jours": null,
+   "citation": "Taille de la police : 12 ou 11 (selon le choix de la police)"
+  },
+  {
+   "genre": "forme",
+   "champ": "taille",
+   "valeur": "11",
+   "libelle": "Taille de la police 11 (ou 12 selon le choix de la police)",
+   "jours": null,
+   "citation": "Taille de la police : 12 ou 11 (selon le choix de la police)"
+  },
+  {
+   "genre": "forme",
+   "champ": "autre",
+   "valeur": "oui",
+   "libelle": "Utiliser la même police pour tout le document",
+   "jours": null,
+   "citation": "Utiliser la même police pour tout le document"
+  },
+  {
+   "genre": "forme",
+   "champ": "justifie",
+   "valeur": "oui",
+   "libelle": "Justifier le texte",
+   "jours": null,
+   "citation": "Justifiez votre texte,"
+  },
+  {
+   "genre": "forme",
+   "champ": "autre",
+   "valeur": "jamais en majuscules",
+   "libelle": "Titre : ne jamais écrire en majuscules",
+   "jours": null,
+   "citation": "Titre : Ne jamais écrire en majuscules"
+  },
+  {
+   "genre": "forme",
+   "champ": "pagination",
+   "valeur": "arabe",
+   "libelle": "Pagination en chiffres arabes, continue depuis la première page du texte jusqu'à la dernière",
+   "jours": null,
+   "citation": "La pagination est indiquée en chiffres arabes. Elle est continue depuis la première page du texte jusqu'à la dernière (celle qui précède l'imprimatur du Doyen) et comprend aussi bien les pages blanches que le texte proprement dit, les annexes éventuelles, la bibliographie et la table des matières. Le recto de chaque feuille porte un numéro impair, le verso, un numéro pair."
+  },
+  {
+   "genre": "forme",
+   "champ": "autre",
+   "valeur": "interdite",
+   "libelle": "Reliure à spirale interdite",
+   "jours": null,
+   "citation": "La reliure à spirale est interdite."
+  },
+  {
+   "genre": "forme",
+   "champ": "autre",
+   "valeur": "résumé et mots clés en français",
+   "libelle": "Si la thèse est rédigée en anglais, inclure le résumé et les mots clés en français",
+   "jours": null,
+   "citation": "Si la thèse est rédigée en anglais, inclure également le résumé et les mots clés en français."
+  },
+  {
+   "genre": "forme",
+   "champ": "autre",
+   "valeur": "polices avec empattements ou avec serif",
+   "libelle": "Prioriser les polices avec empattements ou avec serif",
+   "jours": null,
+   "citation": "Pour une visibilité optimale, prioriser les polices avec empattements, ou avec serif :"
+  },
+  {
+   "genre": "forme",
+   "champ": "autre",
+   "valeur": "italique",
+   "libelle": "Italique pour les mots étrangers, expressions latines et citations longues",
+   "jours": null,
+   "citation": "L'italique est utilisé pour les mots étrangers (par exemple turn over), les expressions latines (par exemple post mortem, Chlamydia trachomatis) et les citations longues."
+  },
+  {
+   "genre": "forme",
+   "champ": "autre",
+   "valeur": "norme Vancouver",
+   "libelle": "Bibliographie soumise à la norme Vancouver",
+   "jours": null,
+   "citation": "La présentation de la bibliographie des thèses de santé est soumise à la norme Vancouver."
+  },
+  {
+   "genre": "forme",
+   "champ": "autre",
+   "valeur": "ordre chronologique",
+   "libelle": "Citations dans le corps de la thèse par ordre chronologique",
+   "jours": null,
+   "citation": "Les citations dans le corps de la thèse doivent apparaitre par ordre chronologique."
+  }
+ ],
+ "refs": {
+  "redline2007": [
+   "concordante",
+   ""
+  ],
+  "khong2016": [
+   "concordante",
+   ""
+  ],
+  "cohen1960": [
+   "concordante",
+   ""
+  ],
+  "landis1977": [
+   "écart",
+   "année 1979, Crossref dit 1977"
+  ],
+  "wakefield1998": [
+   "rétractée",
+   "signalée rétractée par Crossref"
+  ],
+  "fictif2026": [
+   "introuvable",
+   "ce DOI n'existe pas"
+  ]
+ }
+}

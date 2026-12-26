@@ -1,8 +1,11 @@
 """Thèse FICTIVE de la maquette : personnes, lames et résultats inventés. Les articles cités existent, sauf le DOI piège."""
 import json
+import random
 import shutil
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+from PIL import Image, ImageDraw
 
 from app import JALONS
 
@@ -29,7 +32,7 @@ Deux pathologistes ont lu toutes les lames, chacun de son côté. Le grade étai
 
 L'accord a été mesuré par le kappa de Cohen [@cohen1960]."""
 METHODES2 = METHODES1.replace("Nous avons constitué une série fictive de 120 lames de placenta colorées à l'HES et numérisées.",
-                              "La série, fictive, compte 120 lames de placenta colorées à l'HES et numérisées, une par cas. Toutes portaient une villite chronique au compte rendu.").replace(
+                              "La série, fictive, compte 120 lames de placenta colorées à l'hématoxyline-éosine-safran (HES) et numérisées, une par cas. Toutes portaient une villite chronique au compte rendu.").replace(
                               "Deux pathologistes ont lu toutes les lames, chacun de son côté.", "Deux pathologistes ont lu toutes les lames, chacun de son côté, sans connaître le grade du compte rendu ([@fig:deroule]).").replace(
                               "\n\n## Statistiques", "\n\n![Déroulé de l'étude fictive : 120 lames, deux lectures indépendantes, un calcul d'accord.](fig:deroule)\n\n## Statistiques")
 
@@ -75,17 +78,26 @@ REFS = [ref("redline2007", "Redline, Raymond W.", 2007, "Villitis of unknown eti
         ref("fictif2026", "Exemple, Camille", 2026, "Article inventé pour la maquette", "Revue fictive", "10.9999/imprimatur.fictif.2026")]
 
 
+def dessin(graine):
+    """Villosités dessinées : des ronds roses, avec de plus en plus de points sombres."""
+    r = random.Random(graine); im = Image.new("RGB", (800, 600), "#fbf4f6"); d = ImageDraw.Draw(im)
+    for _ in range(26):
+        x, y, k = r.randrange(800), r.randrange(600), r.randrange(35, 80); d.ellipse((x - k, y - k, x + k, y + k), fill="#e6a9bd", outline="#8d4f78", width=5)
+        for _ in range(graine * graine * 4): a, b = x + r.gauss(0, k / 3), y + r.gauss(0, k / 3); d.ellipse((a - 4, b - 4, a + 4, b + 4), fill="#4b2a6b")
+    return im
+
+
 def semer(con, fin=False):
     """Efface les seuls projets de démonstration, puis recrée la thèse fictive (projet 1) ; fin=True : tout est validé, prêt pour le permis."""
     with con:
         # le guide déjà lu et ses règles restent : les relire prend une minute de modèle
         for (pid,) in con.execute("SELECT id FROM projets WHERE demo=1").fetchall():
             pa = f"(SELECT id FROM parties WHERE projet={pid})"; re = f"(SELECT id FROM relectures WHERE partie IN {pa})"; co = f"(SELECT id FROM commentaires WHERE relecture IN {re})"
-            for s in (f"reponses WHERE commentaire IN {co}", f"commentaires WHERE relecture IN {re}", f"relectures WHERE partie IN {pa}", f"versions WHERE partie IN {pa}", *(f"{x} WHERE projet={pid}" for x in ("parties", "refs", "jalons", "mails", "jury", "images", "membres"))):
+            for s in (f"reponses WHERE commentaire IN {co}", f"commentaires WHERE relecture IN {re}", f"relectures WHERE partie IN {pa}", f"versions WHERE partie IN {pa}", *(f"{x} WHERE projet={pid}" for x in ("parties", "refs", "jalons", "mails", "jury", "images", "sigles", "taches", "envois", "membres"))):
                 con.execute("DELETE FROM " + s)
         limite = next(d for a in (0, 1) if (d := date(date.today().year + a, 10, 31)) - date.today() > timedelta(240)); visee = limite - timedelta(156)
         while visee.weekday() > 4: visee -= timedelta(1)
-        con.execute("INSERT INTO projets(id,titre,type,des,phase2_debut,limite,visee,demo,forme,pieces,permis) VALUES(1,?,?,?,?,?,?,1,'{}',?,NULL) ON CONFLICT(id) DO UPDATE SET titre=excluded.titre, limite=excluded.limite, visee=excluded.visee, forme='{}', pieces=excluded.pieces, permis=NULL",
+        con.execute("INSERT INTO projets(id,titre,type,des,phase2_debut,limite,visee,demo,forme,pieces,permis) VALUES(1,?,?,?,?,?,?,1,'{}',?,NULL) ON CONFLICT(id) DO UPDATE SET titre=excluded.titre, limite=excluded.limite, visee=excluded.visee, forme='{}', pieces=excluded.pieces, permis=NULL, archive=NULL",
                     ("Reproductibilité du grade de la villite chronique sur lames numériques", "Thèse d'exercice", "Anatomie et cytologie pathologiques", date(limite.year - 3, 11, 1).isoformat(), limite.isoformat(), visee.isoformat(), json.dumps({"signe": J(1), "rapport": J(1)} if fin else {})))
         con.execute("UPDATE regles SET etat='proposée' WHERE guide IN (SELECT id FROM guides WHERE projet=1)")
         camille, modele, temoin = (con.execute("INSERT INTO membres(projet,nom,role) VALUES(1,?,?)", x).lastrowid for x in (("Camille Exemple", "interne"), ("Dr Dominique Modèle", "directeur"), ("Dr Alex Témoin", "relecteur")))
@@ -113,6 +125,8 @@ def semer(con, fin=False):
             con.execute("INSERT INTO jalons(projet,cle,libelle,jours,fixe,nature,source,fait) VALUES(1,?,?,?,?,?,?,?)", (cle, lib, jours, fixe, nature, source, J(420) if cle == "sujet" else J(30) if cle == "donnees" or fin and cle in ("resultats", "jury", "salle") else None))
         base = Path(next(r[2] for r in con.execute("PRAGMA database_list") if r[1] == "main")).with_name("figures"); base.mkdir(exist_ok=True); shutil.copy(FIGURE, base / "deroule.png")
         con.execute("INSERT INTO images(projet,cle,fichier,largeur,hauteur,quand) VALUES(1,'deroule','deroule.png',1600,520,?)", (J(18),))
+        for i in range(1, 5):                   # quatre dessins sans valeur médicale, pour essayer la planche tout de suite
+            dessin(i).save(base / f"dessin{i}.png"); con.execute("INSERT INTO images(projet,cle,fichier,largeur,hauteur,quand,um_px) VALUES(1,?,?,800,600,?,?)", (f"dessin-{i}", f"dessin{i}.png", J(10), .5 if i % 2 else 1.))
         refs = [(k, dict(c)) for k, c in REFS]
         if fin:
             refs = refs[:4]; refs[3][1]["issued"] = {"date-parts": [[1977]]}
@@ -124,3 +138,13 @@ def semer(con, fin=False):
                 con.execute("INSERT INTO jury(projet,nom,qualite,role,mail) VALUES(1,?,?,?,'')", x)
         for cle, c in refs:
             con.execute("INSERT INTO refs(projet,cle,csl,etat) VALUES(1,?,?,?)", (cle, json.dumps(c, ensure_ascii=False), "concordante" if fin else "à vérifier"))
+
+
+def guide(con):
+    """Démonstration sans internet ni modèle : la lecture du guide de Besançon et le contrôle Crossref du 26/12/2026, enregistrés."""
+    d = json.loads(Path(__file__).with_name("demo.json").read_text())
+    with con:
+        for cle, (etat, detail) in d["refs"].items(): con.execute("UPDATE refs SET etat=?, detail=?, verifie=? WHERE projet=1 AND cle=?", (etat, detail, d["quand"], cle))
+        if con.execute("SELECT 1 FROM guides WHERE projet=1").fetchone(): return
+        i = con.execute("INSERT INTO guides(projet,nom,texte,quand,etat,modele,ecartees) VALUES(1,?,'',?,'lu',?,0)", (d["nom"], d["quand"], d["modele"])).lastrowid
+        con.executemany("INSERT INTO regles(guide,genre,champ,valeur,libelle,jours,citation,etat) VALUES(?,?,?,?,?,?,?,'proposée')", [(i, *(r[k] for k in ("genre", "champ", "valeur", "libelle", "jours", "citation"))) for r in d["regles"]])

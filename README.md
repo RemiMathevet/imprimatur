@@ -1,16 +1,27 @@
 # Imprimatur
 
-Suivi de thèse et de manuscrit pour un service : écrire, relire, tenir les délais, demander le permis d'imprimer.
-**Maquette** : une seule thèse, fictive.
+Suivi de thèse et d'article pour un service : écrire, relire, tenir les délais, demander le permis d'imprimer, exporter.
+
+**Essayer** : https://imprimatur-demo.pazuzu.uk, identifiant et mot de passe `soffoet`. Thèse fictive, une copie par visiteur, effacée chaque nuit.
 
 - **Écriture** en Markdown, une page par partie, toutes les versions gardées, brouillon local si le réseau coupe.
 - **Relecture** sur le modèle des PR : le directeur commente un paragraphe ou propose une correction, rend le tout en un seul mail ; l'interne accepte, traite ou refuse avec un motif. Une validation porte sur une version : elle tombe si le texte change.
-- **Figures et tableaux** numérotés seuls, légendes dans le texte, images gardées en pleine résolution.
+- **Figures et tableaux** numérotés seuls, légendes dans le texte, images gardées en pleine résolution. **Planches** : plusieurs images en panneaux A, B, C, avec une barre d'échelle calculée pour chacune ; aucune n'est réduite, et la planche peut se refaire.
+- **Sigles** relevés dans le texte : jamais développé, développé trop tard ou deux fois.
 - **Calendrier** à rebours depuis la fin de la phase 2, avec alertes et marge estimée.
 - **Références** : import et synchronisation Zotero (lecture seule), contrôle de l'existence, des rétractations et des écarts chez Crossref. Le contrôle ne dit pas si l'article soutient la phrase.
 - **IA locale** : elle lit le guide de la faculté et propose délais et mise en forme, chaque règle avec sa phrase, vérifiée mot pour mot par le code. Une personne retient ou écarte ; l'usage est au journal. Elle n'écrit pas dans le manuscrit.
 - **Permis d'imprimer** : le bouton s'ouvre quand toutes les conditions sont remplies.
-- **Export** Word et PDF (couverture sans numéro, page 1 sur un recto) ou dossier Markdown, images et références, lisible par pandoc.
+- **Export** Word, PDF et HTML : couverture, jury, sommaire, table des figures, table des tableaux et liste des abréviations se font seuls, avec les vrais numéros de page ; ou un dossier Markdown, images et références, lisible par pandoc et par « Nouveau manuscrit ».
+- **Menu Fichier** : nouveau manuscrit (vide, Markdown ou dossier exporté), archives, accès, envoi au service.
+
+## Envoyer au service
+
+L'administrateur règle les destinations dans le menu : un dossier du serveur (un partage réseau monté), ou une adresse `http://` ou `https://`, nom ou IP, qui accepte le dépôt WebDAV (`PUT`). Les dossiers permis se donnent au lancement : `--racine-export /srv/theses`.
+
+## Articles tenus ailleurs
+
+`python synchro.py --db imprimatur.db publis.json` verse des manuscrits Markdown avec leurs références, figures, tableaux et liste de choses à faire, et se relance quand ils changent. Une partie retouchée dans Imprimatur n'est jamais écrasée. Le format est en tête du script.
 
 ## Lancer
 
@@ -30,7 +41,11 @@ Pas de données de patient ici : ni dans le texte, ni sur les images.
 
 ## Limites
 
-Les délais livrés viennent du guide de Besançon (2025) ; ils se changent dans la page. Pas encore là : création des comptes et des projets, sommaire automatique, assemblage de panels, commentaires de l'IA sur le texte.
+Les délais livrés viennent du guide de Besançon (2025) ; ils se changent dans la page. Les mails ne partent que vers une seule adresse d'essai (`--mail-a`). Pas encore là : création des comptes, commentaires de l'IA sur le texte.
+
+## Démonstration isolée
+
+`demo/deployer.sh utilisateur@serveur nom.public` construit l'image et la lance sans internet ni réseau local, racine en lecture seule, données en mémoire. L'IA, Crossref, Zotero et les mails y sont coupés.
 
 ## Licence
 

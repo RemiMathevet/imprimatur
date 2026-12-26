@@ -1,6 +1,8 @@
 // Confort seulement : tout marche sans, sauf l'aperçu et le brouillon local.
 const $ = (s, d = document) => d.querySelector(s);
 $("[data-auto]")?.addEventListener("change", e => e.target.form.submit());
+document.addEventListener("click", e => document.querySelectorAll(".menu[open]").forEach(m => m.contains(e.target) || (m.open = false)));
+document.addEventListener("keydown", e => e.key === "Escape" && document.querySelectorAll(".menu[open]").forEach(m => { m.open = false; $("summary", m).focus(); }));
 if ($("[data-recharge]")) setTimeout(() => location.reload(), 5000);
 const lu = $("[data-enregistre]"); if (lu) localStorage.removeItem("brouillon-" + lu.dataset.enregistre);
 

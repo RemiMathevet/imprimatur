@@ -1,10 +1,11 @@
 """python test_imprimatur.py — base, comptes et réponses de Crossref, de Zotero et du modèle fabriqués ; rien ne sort de la machine."""
-import base64, hashlib, io, json, sqlite3, sys, tempfile, zipfile
+import base64, hashlib, http.server, io, json, re, sqlite3, subprocess, sys, tempfile, threading, zipfile
 from datetime import date, timedelta
 from pathlib import Path
 
 sys.modules["app"] = sys.modules.get("app") or __import__("app")
-import app as A, ia, maquette
+from PIL import Image
+import app as A, ia, importer, maquette, planche, sigles, synchro
 
 d = Path(tempfile.mkdtemp()); auth, base = d / "auth.db", d / "t.db"
 c = sqlite3.connect(auth); c.execute("CREATE TABLE users(username, password, salt, role, active)")
@@ -47,6 +48,7 @@ I.poster(f"/p/1/commentaire/{cid}", acte="accepter"); t = un("SELECT texte FROM 
 cid = un("SELECT id FROM commentaires WHERE etat='ouvert'"); I.poster(f"/p/1/commentaire/{cid}", acte="refuser"); assert un("SELECT etat FROM commentaires WHERE id=?", cid) == "ouvert"
 # texte : le HTML saisi est neutralisé
 h = I.poster("/p/1/apercu", texte="<script>x</script> [@khong2016] [@rien]", partie=dis).get_data(as_text=True); assert "<script>" not in h and '<sup class="cite">2</sup>' in h and "rien : clé inconnue" in h
+assert "<img" not in I.poster("/p/1/apercu", texte="![x](http://127.0.0.1/a.png) ![y][z]\n\n[z]: http://127.0.0.1/b.png", partie=dis).get_data(as_text=True)
 
 # figures et tableaux : numéros dans l'ordre du manuscrit, appels, légende, images
 n = A.numeroter(["![a](fig:deux)\n\nTable: t {#tbl:x}\n\n| a |\n|---|", "[@fig:un; @k] ![pas un bloc](fig:non)\n\n![b [@k]](fig:un)"], {"k"}); assert n == {"k": 1, "fig:deux": 1, "tbl:x": 1, "fig:un": 2}, n
@@ -93,9 +95,65 @@ if "disabled" in (h := I.lire("/p/1/permis").get_data(as_text=True)): sys.exit("
 assert I.poster("/p/1/permis", acte="demander").status_code == 302 and un("SELECT a FROM mails ORDER BY id DESC") == "Scolarité du 3e cycle" and I.poster("/p/1/permis", acte="demander").status_code == 409
 
 # exports : numéros de page (couverture sans, page 1 au recto), image incluse, dossier lisible hors de l'outil
-z = zipfile.ZipFile(io.BytesIO(I.lire("/p/1/export.zip").data)); assert {"manuscrit.md", "references.json", "figures/deroule.png"} == set(z.namelist()) and "](figures/deroule.png){#fig:deroule}" in z.read("manuscrit.md").decode()
+z = zipfile.ZipFile(io.BytesIO(I.lire("/p/1/export.zip").data)); assert {"manuscrit.md", "references.json", "figures/deroule.png"} <= set(z.namelist()) and "](figures/deroule.png){#fig:deroule}" in z.read("manuscrit.md").decode()
 if "--sans-soffice" not in sys.argv:
     z = zipfile.ZipFile(io.BytesIO(I.lire("/p/1/export.docx").data)); x = z.read("word/document.xml").decode(); s = x.split("<w:sectPr>")
-    assert len(s) == 3 and "footerReference" not in s[1].split("</w:sectPr>")[0] and "oddPage" in s[2] and 'w:start="1"' in s[2] and "PAGE" in z.read("word/footer1.xml").decode() and any(f.startswith("word/media/") for f in z.namelist())
+    assert len(s) == 3 and "PAGEREF t0" in x and "§" not in x and "Liste des abréviations" in x and "Membres du jury" in x and "footerReference" not in s[1].split("</w:sectPr>")[0] and "oddPage" in s[2] and 'w:start="1"' in s[2] and "PAGE" in z.read("word/footer1.xml").decode() and any(f.startswith("word/media/") for f in z.namelist())
     assert I.lire("/p/1/permis.docx").status_code == 200
+    # sommaire et tables : chaque numéro imprimé est bien la page où se trouve la cible
+    pdf = d / "t.pdf"; pdf.write_bytes(I.lire("/p/1/export.pdf").data); pages = subprocess.run(["pdftotext", "-layout", pdf, "-"], capture_output=True, text=True).stdout.split("\f"); une = next(i for i, x in enumerate(pages) if "infiltration des villosités" in x); assert une % 2 == 0
+    for lib, cible in (("Discussion", "deux pathologistes s'accordent"), ("Accord entre les deux lecteurs", "97 lames"), ("Figure 1. Déroulé", "Méthodes"), ("Tableau 1. Grades", "Lecteur 1")):
+        n = next(int(m[1]) for x in pages[:une] for m in [re.search(re.escape(lib) + r".{0,250}?\s{2,}(\d+)$", x, re.M | re.S)] if m); assert cible.lower() in pages[une + n - 1].lower() or lib.split(".")[0] + "." in pages[une + n - 1], (lib, n)
+
+# planche : panneaux côte à côte, aucune image réduite, barre exacte, limite de taille, recette gardée
+im = lambda w, h, c: (lambda b: (Image.new("RGB", (w, h), c).save(b, "PNG"), b.getvalue())[1])(io.BytesIO())
+o, w, h = planche.composer([(im(400, 300, "red"), 1.), (im(800, 600, "blue"), .5)], 2, "", 100); pl = Image.open(io.BytesIO(o)); assert w >= 1600 and h >= 600 and pl.getpixel((10, 300)) == (255, 0, 0) and pl.getpixel((w - 10, 10)) == (0, 0, 255)
+for a, b in ((0, w // 2), (w // 2, w)): assert max(len(r) for y in range(h // 2, h) for r in "".join("n" if pl.getpixel((x, y)) == (0, 0, 0) else " " for x in range(a, b)).split()) in (round(200 * h / 600), round(200 * h / 600) + 1, round(200 * h / 600) - 1)
+try: planche.composer([(im(4000, 3000, "red"), None)] * 2, 2, "A", None, 10_000_000); sys.exit("planche trop grande acceptée")
+except planche.Trop: pass
+ids = {c: i for i, c in con.execute("SELECT id, cle FROM images")}; r = I.poster("/p/1/planche", **{f"o{ids['dessin-1']}": 2, f"o{ids['dessin-2']}": 1}, colonnes=2, lettres="A", barre="100", cle="Ma planche")
+assert r.location.endswith("ajoutee=ma-planche") and json.loads(un("SELECT recette FROM images WHERE cle='ma-planche'"))["images"] == ["dessin-2", "dessin-1"] and D.lire("/p/1/planche").status_code == 403 and I.lire("/p/1/planche?refaire=ma-planche").status_code == 200
+
+# sigles : développé avant, après, jamais ; chiffres romains ignorés ; correction de l'interne gardée
+S = {x["sigle"]: x for x in sigles.relever(["La coloration hématoxyline-éosine-safran (HES). VEI d'abord, puis villite d'étiologie indéterminée (VEI). Une IRM. Grade II. Clé [@ABC2020]."])}
+assert set(S) == {"HES", "VEI", "IRM"} and S["HES"]["sens"] == "hématoxyline-éosine-safran" and not S["HES"]["souci"] and "après" in S["VEI"]["souci"] and "jamais" in S["IRM"]["souci"]
+I.poster("/p/1/sigles", s_HES="hématoxyline, éosine et safran"); assert b"osine et safran" in I.lire("/p/1/sigles").data and D.poster("/p/1/sigles", s_HES="x").status_code == 403
+
+# article importé : numéros, figures et tableaux rendus à l'identique ; relancer ne change rien, n'écrase pas une retouche
+md = """---\ntitle: "A small paper"\nauthor: "A One, B Two"\n---\n\n# Introduction\n\nThe first [1,2] and the last [1-3] of [0.1, 0.2]. See Table 1 and Figure 1.\n\n**Table 1. The table.**\n\n| a |\n|---|\n| 1 |\n\n<img src="fig1.png" width="60%">\n\n**Figure 1.** The figure.\n\n# References\n\n1. One A, Two B. First title. J Test. 2020;1:2. doi:10.1/a.\n2. One A. Second title. arXiv:2003.10778 [Preprint]. 2020.\n3. Three C, et al. Third title? *J Test.* 2019.\n"""
+doc = importer.lire(md, {"fig1": im(20, 20, "red")}, None, A.cle_libre); assert [k for k, _ in doc["refs"]] == ["one2020", "one2020a", "three2019"] and doc["refs"][1][1]["issued"]["date-parts"] == [[2020]] and not doc["alertes"] and doc["langue"] == "en", doc
+(d / "art").mkdir(); (d / "art" / "m.md").write_text(md); (d / "art" / "fig1.png").write_bytes(im(20, 20, "red")); (d / "liste.md").write_text("## Papier\n- [x] fait\n- [ ] reste\n## Autre\n- [ ] non\n")
+conf = {"membres": [{"nom": "A One", "role": "interne", "compte": "camille chef"}, {"nom": "B Two", "role": "directeur"}], "taches": str(d / "liste.md"), "manuscrits": [{"fichier": str(d / "art" / "m.md"), "sections": ["Papier"]}]}
+pid, = synchro.synchro(conf); C = client("camille"); h = C.lire(f"/p/{pid}/export.html").get_data(as_text=True)
+assert "first [1,2] and the last [1–3] of [0.1, 0.2]. See Table\u00a01 and Figure\u00a01." in h and "Second title. arXiv" in h and "Annexe" not in h and X.lire(f"/p/{pid}").status_code == 404 and "reste" in C.lire(f"/p/{pid}").get_data(as_text=True) and C.lire(f"/p/{pid}/calendrier").status_code == 404
+nv = lambda: un("SELECT count(*) FROM versions v JOIN parties p ON p.id=v.partie WHERE p.projet=?", pid); n = nv(); list(synchro.synchro(conf)); assert nv() == n; (d / "art" / "m.md").write_text(md.replace("The first", "A first")); list(synchro.synchro(conf)); assert nv() == n + 1
+pa = un("SELECT id FROM parties WHERE projet=?", pid); C.poster(f"/p/{pid}/partie/{pa}/ecrire", base=2, texte="Ma retouche"); list(synchro.synchro(conf)); assert un("SELECT texte FROM versions WHERE partie=? ORDER BY n DESC", pa) == "Ma retouche"
+# le zip exporté se relit, sans perte
+z = C.lire(f"/p/{pid}/export.zip").data; doc = importer.lire_zip(I.lire("/p/1/export.zip").data, A.cle_libre); assert [t for t, _ in doc["parties"]] == ["Introduction", "Matériel et méthodes", "Résultats", "Discussion", "Résumé"] and "![Déroulé de l'étude fictive : 120 lames, deux lectures indépendantes, un calcul d'accord.](fig:deroule)" in doc["parties"][1][1] and "[@tbl:accord]" in doc["parties"][2][1] and len(doc["refs"]) == 4
+r = X.post("/nouveau", data=dict(genre="article", langue="fr", role="interne", nom="Autre", fichier=(io.BytesIO(z), "m.zip")), headers=X.entetes); neuf = int(r.location.split("/")[-1]); assert X.lire(f"/p/{neuf}").status_code == 200 and C.lire(f"/p/{neuf}").status_code == 404
+
+# gestion : thèse sans limite refusée, accès, archive en lecture seule, réservée à ceux du projet
+assert X.poster("/nouveau", genre="these", langue="fr", role="interne", nom="x", titre="t").status_code == 400; r = X.poster("/nouveau", genre="these", langue="fr", role="interne", nom="x", titre="t", limite="2027-10-31"); assert X.lire(r.location).status_code == X.lire(r.location + "/calendrier").status_code == 200
+X.poster(f"/p/{neuf}/proprietes", acte="membre", nom="D1", role="directeur", compte="camille"); assert C.lire(f"/p/{neuf}").status_code == 200 and "souci" in X.poster(f"/p/{neuf}/proprietes", acte="membre", nom="D2", role="directeur").location
+X.poster(f"/p/{neuf}/proprietes", acte="retirer", membre=un("SELECT id FROM membres WHERE projet=? AND nom='D1'", neuf)); assert C.lire(f"/p/{neuf}").status_code == C.poster(f"/p/{neuf}/archiver").status_code == 404
+X.poster(f"/p/{neuf}/archiver"); assert X.poster(f"/p/{neuf}/tache", texte="x").status_code == 403 and f"/p/{neuf}".encode() not in X.lire("/").data and f"/p/{neuf}".encode() in X.lire("/archives").data and X.lire(f"/p/{neuf}/export.html").status_code == 200; X.poster(f"/p/{neuf}/archiver"); assert X.poster(f"/p/{neuf}/tache", texte="x").status_code == 302
+
+# envoi au service : réglé par l'admin seul, dossier dans les racines permises, adresse par PUT, échec dit
+rac = d / "partage"; rac.mkdir(); A.app.config["RACINES"] = [str(rac)]; recu = {}
+class Depot(http.server.BaseHTTPRequestHandler):
+    def do_PUT(s): recu[s.path] = s.rfile.read(int(s.headers["Content-Length"])); s.send_response(201 if s.path.startswith("/ok") else 507); s.end_headers()
+    def log_message(*_): pass
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Depot); threading.Thread(target=srv.serve_forever, daemon=True).start()
+assert X.lire("/destinations").status_code == 403; mauvais = [I.poster("/destinations", nom="x", cible=c).status_code for c in ("/etc", str(rac / "../auth"), "http://u:p@h/", str(rac / "absent"))]; assert mauvais == [200] * 4 and not un("SELECT count(*) FROM destinations")
+for n_, c in (("dossier", str(rac)), ("adresse", f"http://127.0.0.1:{srv.server_port}/ok/"), ("panne", f"http://127.0.0.1:{srv.server_port}/non")): I.poster("/destinations", nom=n_, cible=c); C.poster(f"/p/{pid}/envoyer", vers=un("SELECT id FROM destinations WHERE nom=?", n_), fmt="html")
+assert [e for e, in con.execute("SELECT etat FROM envois ORDER BY id")] == ["déposé", "déposé", "échec (507)"] and len(list(rac.iterdir())) == 1 and b"small paper" in next(v for k, v in recu.items() if k.startswith("/ok/")), recu.keys()
+
+# migration : une base de la première version s'ouvre et garde son contenu
+v1 = d / "v1.db"; m = sqlite3.connect(v1); m.executescript(A.SCHEMA); m.execute("INSERT INTO projets(id,titre,type,des,limite,visee) VALUES(7,'ancien','t','d','2027-10-31','2027-05-28')"); m.commit(); m.close(); m = A.ouvrir(v1); assert m.execute("SELECT titre, genre, langue FROM projets").fetchone()[:] == ("ancien", "these", "fr"); m.close()
+
+# démonstration publique : une copie par visiteur, rien ne sort
+dd = d / "demo"; (dd / "visites").mkdir(parents=True); m = A.ouvrir(dd / "demo.db"); maquette.semer(m); maquette.guide(m); m.close(); A.app.config.update(DB=str(dd / "demo.db"), VISITES=str(dd / "visites"), MAGOS=None)
+V, W = client("chef"), client("chef"); V.lire("/"); W.lire("/"); V.poster("/p/1/proprietes", acte="titre", titre="Titre de V", langue="fr"); assert b"Titre de V" in V.lire("/").data and b"Titre de V" not in W.lire("/").data and len(list((dd / "visites").iterdir())) == 2
+assert V.poster("/p/1/references", acte="verifier").status_code == 403 and V.lire("/destinations").status_code == 403 and "rétractée" in V.lire("/p/1/references").get_data(as_text=True) and "Interligne de 1,5" in V.lire("/p/1/ia").get_data(as_text=True)
+for u in ("/", "/nouveau", "/archives", "/p/1", "/p/1/figures", "/p/1/planche", "/p/1/sigles", "/p/1/permis", "/p/1/mails", "/p/1/envoyer", "/p/1/proprietes"): assert V.lire(u).status_code == 200, u
 print("OK")
