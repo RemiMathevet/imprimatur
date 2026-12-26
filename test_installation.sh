@@ -6,7 +6,7 @@ mkdir -m 777 "$T/svg"; P="imprimatur-essai-$$"; H=essai.localhost
 printf 'HOTE=%s\nSAUVEGARDE=%s/svg\nPORT_HTTP=%s\nPORT_HTTPS=%s\nOPTIONS=--sans-totp\n' $H "$T" "${1:-18080}" "${2:-18443}" > "$T/env"
 dc() { docker compose -p "$P" --env-file "$T/env" "$@"; }
 couper() { for s in "$@"; do c=$(dc ps -q "$s"); [ -z "$c" ] || docker stop -t 10 "$c" >/dev/null 2>&1 || { docker update --restart no "$c" >/dev/null; docker exec "$c" sh -c "kill 1"; docker wait "$c" >/dev/null; }; done; }      # le Docker du magasin snap n'arrête pas toujours ses conteneurs
-fin() { r=$?; [ $r = 0 ] || dc logs --tail 40 imprimatur || true; couper imprimatur https || true; dc down -v --timeout 5 >/dev/null 2>&1 || true; docker run --rm -v "$T:/t" --entrypoint rm imprimatur -rf /t/svg/base /t/svg/figures /t/svg/donnees /t/svg/etat.json /t/svg/.verrou || true; rm -rf "$T"; exit $r; }
+fin() { r=$?; [ $r = 0 ] || dc logs --tail 40 imprimatur || true; couper imprimatur https || true; dc down -v --timeout 5 >/dev/null 2>&1 || true; docker run --rm -v "$T/svg:/svg" imprimatur find /svg -mindepth 1 -delete || true; rm -rf "$T"; exit $r; }
 trap fin EXIT
 dit() { echo "ok   $*"; }; page() { curl -sS --cacert "$T/racine.crt" --connect-to "$H:443:127.0.0.1:${PORT}" --max-time 20 "$@"; }
 PORT="${2:-18443}"
