@@ -7,6 +7,25 @@ if ($("[data-recharge]")) setTimeout(() => location.reload(), 5000);
 document.addEventListener("click", e => { const b = e.target.closest("[data-propose]"); if (b) $(`[name="${b.dataset.propose}"]`).value = b.textContent; });
 const lu = $("[data-enregistre]"); if (lu) localStorage.removeItem("brouillon-" + lu.dataset.enregistre);
 
+// Bulle : ce que d'autres ont fait depuis la dernière visite. Demandé à l'ouverture, puis chaque minute.
+const bulle = $("#bulle");
+if (bulle) {
+  const vues = new Set(JSON.parse(sessionStorage.getItem("bulles") || "[]")), nom = document.title, bouton = $("[data-prevenir]", bulle); let N = [], connues = null;
+  const montrer = () => {
+    const L = N.filter(x => !vues.has(x.cle)), x = L[0]; bulle.hidden = !x; document.title = (L.length ? `(${L.length}) ` : "") + nom; if (!x) return;
+    $("b", bulle).textContent = x.dit; $("span", bulle).textContent = `« ${x.titre} », ${x.manuscrit}` + (L.length > 1 ? `, et ${L.length - 1} autre${L.length > 2 ? "s" : ""}` : ""); $("a", bulle).href = x.lien;
+    bouton.hidden = !("Notification" in window) || Notification.permission !== "default" || !matchMedia("(pointer:fine)").matches; // un téléphone n'accepte pas ces notifications d'une simple page
+  };
+  const demander = async () => {
+    const r = await fetch("/nouveautes").catch(() => null); if (!r?.ok) return; N = await r.json(); montrer();
+    if (connues && document.hidden && window.Notification?.permission === "granted") for (const x of N.filter(x => !connues.has(x.cle))) { try { const n = new Notification(x.dit, { body: `« ${x.titre} », ${x.manuscrit}`, tag: x.cle }); n.onclick = () => { window.focus(); location = x.lien; }; } catch {} }
+    connues = new Set(N.map(x => x.cle));
+  };
+  $("[data-plus-tard]", bulle).addEventListener("click", () => { N.forEach(x => vues.add(x.cle)); sessionStorage.setItem("bulles", JSON.stringify([...vues])); montrer(); });
+  bouton.addEventListener("click", async () => { await Notification.requestPermission(); montrer(); });
+  demander(); setInterval(demander, 60000);
+}
+
 const depot = $("[data-depot]");
 if (depot) for (const [t, on] of [["dragover", 1], ["dragleave", 0], ["drop", 0]]) depot.addEventListener(t, e => {
   e.preventDefault(); depot.classList.toggle("dessus", !!on);

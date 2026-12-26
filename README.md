@@ -13,6 +13,9 @@ Suivi de thèse et d'article pour un service : écrire, relire, tenir les délai
 - **IA locale** : elle lit le guide de la faculté et propose délais et mise en forme, chaque règle avec sa phrase, vérifiée mot pour mot par le code. Une personne retient ou écarte ; l'usage est au journal. Elle n'écrit pas dans le manuscrit.
 - **Permis d'imprimer** : le bouton s'ouvre quand toutes les conditions sont remplies.
 - **Export** Word, PDF et HTML : couverture, jury, sommaire, table des figures, table des tableaux et liste des abréviations se font seuls, avec les vrais numéros de page ; ou un dossier Markdown, images et références, lisible par pandoc et par « Nouveau manuscrit ».
+- **Travailler ailleurs** : « Emporter » donne un zip avec un Word à modifier, le Markdown, les figures et les données traitées, jamais les brutes ni les nominatives. « Reprendre mon travail » lit le Word modifié (ou le zip), montre ce qui change partie par partie, puis enregistre ce qui est coché comme nouvelles versions. Un paragraphe non touché reste le même au caractère près ; une partie qui a changé entre-temps est signalée. Le suivi des modifications est appliqué, les commentaires Word sont montrés ; notes de bas de page et équations ne sont pas reprises.
+- **À voir** : une bulle prévient qui relit d'une demande, et qui écrit d'une relecture rendue, d'une réponse ou d'une version écrite par un autre. Vérifié chaque minute, page ouverte ; sur ordinateur, le navigateur peut prévenir hors de l'onglet.
+- **Liens de lecture** : pour un cosignataire ou un juré sans compte, le manuscrit en une page, 7 à 90 jours, avec ou sans les lames. Le lien se coupe d'un geste. Qui l'a peut lire.
 - **Menu Fichier** : nouveau manuscrit (vide, Markdown ou dossier exporté), archives, accès, envoi au service.
 
 ## Envoyer au service
@@ -37,7 +40,7 @@ Relié à Ocularium, une visionneuse à part (pas encore publiée), Imprimatur l
 
 ## Comptes
 
-Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien valable sept jours, une seule fois ; la personne choisit son mail et son mot de passe, règle son application et reçoit huit codes de secours. Les essais sont limités, un appareil est reconnu trente jours, couper un compte ferme ses sessions aussitôt. Un compte partagé n'a pas de code mais ne peut que lire. Un compte ne voit que la thèse fictive tant qu'on ne l'ajoute pas à un manuscrit.
+Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien valable sept jours, une seule fois ; la personne choisit son mail et son mot de passe, règle son application et reçoit huit codes de secours. Les essais sont limités, un appareil est reconnu trente jours, couper un compte ferme ses sessions aussitôt. Un compte partagé n'a pas de code mais ne peut que lire. `--sans-totp` se contente du mot de passe pour tous : à garder pour un réseau fermé, celui d'un hôpital par exemple. Un compte ne voit que la thèse fictive tant qu'on ne l'ajoute pas à un manuscrit.
 
 ## Articles tenus ailleurs
 
@@ -48,7 +51,7 @@ Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien 
     pip install -r requirements.txt        # plus LibreOffice (exports) et poppler-utils (lecture des PDF)
     python app.py --semer                  # crée la thèse fictive
     python app.py --admin "Prénom Nom"     # crée ton compte et affiche son lien d'activation
-    python app.py                          # http://127.0.0.1:5103
+    python app.py                          # http://127.0.0.1:5103 ; --sans-totp : mot de passe seul
     python test_imprimatur.py              # tout est fabriqué, rien ne sort ; --sans-soffice sans LibreOffice
 
 `--auth-db auth.db`, facultatif : les administrateurs d'un autre site entrent avec leur mot de passe et leur TOTP, table `users(username, password, salt, role, active, totp_secret)`. Un administrateur peut jouer chaque rôle de la thèse fictive.

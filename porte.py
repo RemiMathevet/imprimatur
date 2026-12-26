@@ -46,8 +46,8 @@ def bon_mdp(c, mdp):
 
 PAGE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connexion · {nom}</title><link rel="icon" href="data:,">
 <style>:root{{color-scheme:light dark}}body{{font:16px/1.5 system-ui,sans-serif;max-width:22rem;margin:12vh auto 0;padding:0 16px}}h1{{font:600 1.5rem Georgia,serif}}label{{display:block;margin:14px 0}}input{{font:inherit;width:100%;box-sizing:border-box;padding:9px 10px;min-height:44px}}button{{font:inherit;font-weight:600;padding:9px 18px;min-height:44px}}.ko{{color:light-dark(#ac231b,#f08a81)}}.doux{{opacity:.75;font-size:.9rem}}</style></head>
-<body><h1>{nom}</h1>{souci}{aide}<form method="post" action="/connexion"><input type="hidden" name="suite" value="{suite}"><label>{libelle}<input name="identifiant" value="{identifiant}" autocomplete="username" autocapitalize="none" required autofocus></label><label>Mot de passe<input name="mdp" type="password" autocomplete="current-password" required></label>
-<label>Code à 6 chiffres<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="16"><span class="doux">Celui de ton application. Vide si cet appareil est déjà reconnu{codes}.</span></label><button>Entrer</button></form></body></html>"""
+<body><h1>{nom}</h1>{souci}{aide}<form method="post" action="/connexion"><input type="hidden" name="suite" value="{suite}"><label>{libelle}<input name="identifiant" value="{identifiant}" autocomplete="username" autocapitalize="none" required autofocus></label><label>Mot de passe<input name="mdp" type="password" autocomplete="current-password" required></label>{code}<button>Entrer</button></form></body></html>"""
+CODE = """\n<label>Code à 6 chiffres<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="16"><span class="doux">Celui de ton application. Vide si cet appareil est déjà reconnu{codes}.</span></label>"""
 
 
 def cle_de(fichier):
@@ -59,9 +59,9 @@ def cle_de(fichier):
 
 
 class Porte:
-    def __init__(self, app, chercher, nom, secret, hote="", libelle="Mail ou identifiant", aide="", secours=None):
-        """hote : nom public, ou plusieurs séparés par une espace (cookies « Secure » quand on y passe). secours(cle, code) consomme un code de secours et dit s'il était bon."""
-        self.chercher, self.nom, self.hotes, self.libelle, self.aide, self.secours = chercher, nom, hote.split(), libelle, aide, secours
+    def __init__(self, app, chercher, nom, secret, hote="", libelle="Mail ou identifiant", aide="", secours=None, code=True):
+        """hote : nom public, ou plusieurs séparés par une espace (cookies « Secure » quand on y passe). secours(cle, code) consomme un code de secours et dit s'il était bon. code=False : aucun compte n'a de code, la page n'en demande pas."""
+        self.chercher, self.nom, self.hotes, self.libelle, self.aide, self.secours, self.code = chercher, nom, hote.split(), libelle, aide, secours, code
         self.echecs, self.pas, self.verrou, self.apres = {}, {}, threading.Lock(), "/connexion"      # apres : où mène la déconnexion
         app.secret_key = cle_de(secret); self.signe = URLSafeTimedSerializer(app.secret_key, salt="appareil"); porte = self
 
@@ -99,7 +99,7 @@ class Porte:
     def connaitre(self, r, c):
         """Ouvre la session et reconnaît l'appareil."""
         session.clear(); session.permanent = True; session.update(c=c["cle"], j=self.jeton(c))
-        if c.get("totp"): r.set_cookie("appareil", self.signe.dumps([c["cle"], self.jeton(c)]), max_age=APPAREIL, httponly=True, samesite="Lax", secure=self.sur())
+        r.set_cookie("appareil", self.signe.dumps([c["cle"], self.jeton(c)]), max_age=APPAREIL, httponly=True, samesite="Lax", secure=self.sur())
         return r
 
     def reconnu(self, c):
@@ -118,7 +118,7 @@ class Porte:
         identifiant, souci, etat = request.form.get("identifiant", "").strip()[:120], "", 200
         if request.method == "POST":
             c = self.chercher(identifiant)
-            if self.bloque(identifiant, c and c.get("totp") and self.reconnu(c)): souci, etat = "Trop d'essais. Attends un quart d'heure.", 429
+            if self.bloque(identifiant, c and self.reconnu(c)): souci, etat = "Trop d'essais. Attends un quart d'heure.", 429
             else:
                 bon = bon_mdp(c or self.leurre(), request.form.get("mdp", "")[:500])
                 if c and bon and self.second(c, request.form.get("code", "").strip()[:16]):
@@ -126,9 +126,9 @@ class Porte:
                     return self.connaitre(redirect(suite, 303), c)
                 with self.verrou:
                     for k in self.cles(identifiant): self.echecs.setdefault(k, []).append(time.time())
-                souci, etat = "Identifiant, mot de passe ou code refusé.", 401
+                souci, etat = "Identifiant, mot de passe ou code refusé." if self.code else "Identifiant ou mot de passe refusé.", 401
         e = html.escape
-        return make_response(PAGE.format(nom=e(self.nom), souci=f'<p class="ko">{e(souci)}</p>' if souci else "", aide=self.aide, codes=" ; un code de secours marche aussi" if self.secours else "", suite=e(suite), identifiant=e(identifiant), libelle=e(self.libelle)), etat)
+        return make_response(PAGE.format(nom=e(self.nom), souci=f'<p class="ko">{e(souci)}</p>' if souci else "", aide=self.aide, code=CODE.format(codes=" ; un code de secours marche aussi" if self.secours else "") if self.code else "", suite=e(suite), identifiant=e(identifiant), libelle=e(self.libelle)), etat)
 
     def leurre(self):                           # un compte inconnu prend le même temps qu'un compte connu
         if not hasattr(self, "_leurre"): self._leurre = {"mdp": hacher(secrets.token_hex(8))}

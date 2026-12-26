@@ -216,7 +216,7 @@ assert ajoute(C, nom="n", origine="chemin", lieu=str(ouvert / "nom.csv")).status
 # nominatif : le chemin seul, jamais ouvert même dans un dossier déclaré, caché aux autres, absent des exports
 ajoute(C, nom="Patientes", origine="nominatif", lieu=str(ouvert / "nom.csv")); dn = un("SELECT id FROM donnees WHERE nom='Patientes'"); assert un("SELECT etat FROM donnees WHERE id=?", dn) == "jamais ouvert" and un("SELECT sha FROM donnees WHERE id=?", dn) is None
 assert "nom.csv" in C.lire(f"{u}/{dn}").get_data(as_text=True) and C.lire(f"{u}/{dn}/fichier").status_code == 404 and "Vérifier" not in C.lire(f"{u}/{dn}").get_data(as_text=True)
-z = zipfile.ZipFile(io.BytesIO(C.lire(f"/p/{pid}/export.zip").data)); m_ = z.read("donnees/MANIFEST.tsv").decode(); assert str(d) not in m_ and "nom.csv" not in m_ and "non diffusées" in m_ and any(n_.endswith("_g.csv") for n_ in z.namelist()) and len({l.count("\t") for l in m_.splitlines()}) == 1
+z = zipfile.ZipFile(io.BytesIO(C.lire(f"/p/{pid}/export.zip").data)); m_ = z.read("donnees/MANIFEST.tsv").decode(); assert str(d) not in m_ and "nom.csv" not in m_ and "non diffusées" in m_ and {re.sub(r"^donnees/\d+_", "", n_) for n_ in z.namelist() if re.match(r"donnees/\d", n_)} == {x for x, in con.execute("SELECT lieu FROM donnees WHERE projet=? AND nature='traitée' AND origine='fichier'", (pid,))} and m_.count("dans cette archive") == sum(n_.startswith("donnees/") for n_ in z.namelist()) - 1 and len({l.count("\t") for l in m_.splitlines()}) == 1
 # adresses : seulement sous l'adresse déclarée, sans redirection
 assert DN.adresse_permise("http://h:1/a/x.csv", ["http://h:1/a"]) and not any(DN.adresse_permise(x, ["http://h:1/a"]) for x in ("http://h:1/ab", "http://h:2/a/x", "https://h:1/a/x", "http://h:1/a/../b", "http://h:1/a/%2e%2e/b", "http://u@h:1/a/x", "file:///a"))
 class Web(http.server.BaseHTTPRequestHandler):
@@ -247,6 +247,70 @@ r = C.lire("/passe?etat=" + "a" * 32); assert r.location.startswith("http://ocu/
 with A.app.test_request_context(): b_ = {x: A.signe(s_).dumps(x) for x, s_ in (("camille", "sortie"), ("autre", "sortie"), ("chef", "passe"))}
 Z = client("camille"); assert Z.lire("/sortie?billet=" + b_["chef"]).status_code == 404 and Z.lire("/sortie?billet=" + b_["autre"]).status_code == 302 and Z.get("/").status_code == 200 and Z.lire("/sortie?billet=" + b_["camille"]).location == "/connexion" and Z.get("/").status_code == 401 and client("camille").poster("/deconnexion").location == "http://ocu/sortie"
 maquette.semer(con); A.app.config.update(OCULARIUM="", LIAISON=""); A.app.config["PORTE"].apres = "/connexion"
+
+# emporter et reprendre : le Word modifié ailleurs revient partie par partie, l'intact au caractère près
+import retour
+maquette.semer(con); P = {t: i for i, t in con.execute("SELECT id, titre FROM parties WHERE projet=1")}; I, D, R = client("chef", "interne"), client("chef", "directeur"), client("chef", "relecteur"); der = lambda t: tuple(con.execute("SELECT n, texte, note FROM versions WHERE partie=? ORDER BY n DESC", (P[t],)).fetchone())
+z = zipfile.ZipFile(io.BytesIO(C.lire(f"/p/{pid}/export.zip").data)); m_ = z.read("LISEZMOI.txt").decode(); assert "Restées au service" in m_ and not [n for n in z.namelist() if n.startswith("donnees/") and any(f"/{i}_" in n for i, in con.execute("SELECT id FROM donnees WHERE nature='brute'"))] and str(d) not in m_ and client("lecteur").lire("/p/1/export.zip").status_code == 403
+zo = I.lire("/p/1/export.zip").data; z = zipfile.ZipFile(io.BytesIO(zo)); dep = lambda k, n, o: k.post("/p/1/retour", data={"acte": "lire", "fichier": (io.BytesIO(o), n)}, headers=k.entetes)
+def rezip(o, **ch):
+    b = io.BytesIO(); s_ = zipfile.ZipFile(io.BytesIO(o)); ch = {k.replace("__", "/"): v for k, v in ch.items()}
+    with zipfile.ZipFile(b, "w") as t_:
+        for n in s_.namelist():
+            if n not in ch: t_.writestr(n, s_.read(n))
+        for n, v in ch.items(): t_.writestr(n, v)
+    return b.getvalue()
+assert D.lire("/p/1/retour").status_code == 403 and dep(I, "a.pdf", b"%PDF").status_code == 400 and dep(I, "a.docx", b"PK rien").status_code == 400 and dep(I, "a.docx", rezip(zo, **{"word/document.xml": b'<!DOCTYPE x [<!ENTITY a "b">]><x/>'})).status_code == 400
+if "--sans-soffice" not in sys.argv:
+    w = z.read("manuscrit.docx"); assert "pas changé" in dep(I, "m.docx", w).get_data(as_text=True) and "pas changé" in dep(I, "m.zip", zo).get_data(as_text=True)
+    x = zipfile.ZipFile(io.BytesIO(w)).read("word/document.xml").decode(); W_ = lambda s: f"<w:r w:rsidR='00A1'><w:rPr><w:lang w:val='fr-FR'/></w:rPr><w:t xml:space='preserve'>{s}</w:t></w:r>"
+    # comme Word l'écrit : morceaux coupés, ajout et suppression suivis, gras, exposant, liste et tableau retouchés, paragraphe ajouté
+    lig = [m[0] for m in re.finditer(r"<w:p>(?:(?!</w:p>).)*</w:p>", x)]; intro = next(l for l in lig if "infiltration" in l); cel = next(m[0] for m in re.finditer(r"<w:t[^>]*>54</w:t>", x))
+    neuf_ = "<w:p>" + W_("Une phrase ") + "<w:proofErr w:type='spellStart'/><w:ins w:id='1' w:author='B'>" + W_("ajoutée [@khong2016], p") + "</w:ins><w:del w:id='2' w:author='B'><w:r><w:delText>SUPPRIMÉ</w:delText></w:r></w:del>" + "<w:r><w:rPr><w:b/></w:rPr><w:t>gr</w:t></w:r><w:r><w:rPr><w:b/><w:i w:val='0'/></w:rPr><w:t xml:space='preserve'>as </w:t></w:r><w:r><w:t>10</w:t></w:r><w:r><w:rPr><w:vertAlign w:val='superscript'/></w:rPr><w:t>-3</w:t></w:r>" + W_(" a*b") + "</w:p>"
+    x2 = x.replace(intro, neuf_ + intro, 1).replace(cel, "<w:t>55</w:t>", 1); r = dep(I, "m.docx", rezip(w, **{"word/document.xml": x2.encode()})); h = r.get_data(as_text=True); assert h.count('type="checkbox" name="partie') == 2 and "suppressions appliquées" in h and "SUPPRIM" not in h, re.findall("<h2>.*", h)
+    n0, t0, _ = der("Introduction"); rid = re.search(r'name="retour" value="(\d+)"', h)[1]; choix = dict(re.findall(r'name="(partie\d+)" value="(\d+)" checked', h)); assert set(choix) == {f"partie{P['Introduction']}", f"partie{P['Résultats']}"}
+    r = I.poster("/p/1/retour", acte="reprendre", retour=rid, **choix); n1, t1, note = der("Introduction"); assert n1 == n0 + 1 and note == "Reprise de « m.docx »" and t1.replace("Une phrase ajoutée [@khong2016], p**gras** 10⁻³ a\\*b\n\n", "") == t0 and "ce qui change" in I.lire(r.location).get_data(as_text=True), t1[:300]
+    t2 = der("Résultats")[1]; assert "| 55 |" in t2 and "{#tbl:" in t2 and I.poster("/p/1/retour", acte="reprendre", retour=rid, **choix).location == "/p/1/retour" and der("Introduction")[0] == n1      # un fichier ne se reprend qu'une fois
+    # la partie a changé ici depuis l'export : signalée, pas cochée d'office
+    h = dep(I, "m.docx", rezip(w, **{"word/document.xml": x.replace(intro, neuf_ + intro, 1).encode()})).get_data(as_text=True); assert "pas changé" in h
+    h = dep(I, "m.docx", rezip(w, **{"word/document.xml": x.replace(intro, intro + neuf_, 1).encode()})).get_data(as_text=True); assert "a aussi changé ici" in h and not re.search(r'name="partie\d+" value="\d+" checked', h)
+    # image collée dans Word, avec sa légende
+    img2 = im(30, 20, "green"); dr = "<w:p><w:r><w:drawing><a:blip xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' r:embed='rId900'/></w:drawing></w:r></w:p><w:p><w:pPr><w:pStyle w:val='Caption'/></w:pPr>" + W_("Figure 7. Une plage verte") + "</w:p>"
+    rel = zipfile.ZipFile(io.BytesIO(w)).read("word/_rels/document.xml.rels").decode().replace("</Relationships>", "<Relationship Id='rId900' Type='image' Target='media/vert.png'/></Relationships>"); dis_ = next(l for l in lig if "désaccords se concentrent" in l)
+    h = dep(I, "m.docx", rezip(w, **{"word/document.xml": x.replace(dis_, dis_ + dr, 1).encode(), "word/_rels/document.xml.rels": rel.encode(), "word/media/vert.png": img2})).get_data(as_text=True); assert "1 image nouvelle sera rangée" in h, h[-1500:]
+    I.poster("/p/1/retour", acte="reprendre", retour=re.search(r'name="retour" value="(\d+)"', h)[1], **dict(re.findall(r'name="(partie\d+)" value="(\d+)" checked', h))); t_ = der("Discussion")[1]; k_ = (re.search(r"!\[Une plage verte\]\(fig:([\w-]+)\)", t_) or sys.exit("image collée absente"))[1]; assert I.lire(f"/p/1/figure/{k_}").data == img2
+# le Markdown et les données : zip recompressé avec un étage de plus, donnée traitée changée, nouvelle, nominative
+maquette.semer(con); P = {t: i for i, t in con.execute("SELECT id, titre FROM parties WHERE projet=1")}; zo = I.lire("/p/1/export.zip").data; z = zipfile.ZipFile(io.BytesIO(zo)); dn = [n for n in z.namelist() if re.match(r"donnees/\d+_", n)]; assert dn, z.namelist()
+b = io.BytesIO(); t_ = zipfile.ZipFile(b, "w")
+for n in z.namelist():
+    if n != "manuscrit.docx": t_.writestr("dossier/" + n, z.read(n).replace("# Discussion\n\n".encode(), "# Discussion\n\nEn tête.\n\n".encode()) if n == "manuscrit.md" else z.read(n) + b"\n" if n == dn[0] else z.read(n))
+t_.writestr("dossier/donnees/calcul.csv", "a;b\n1;2\n"); t_.writestr("dossier/donnees/noms.csv", "nom;b\nX;2\n"); t_.close(); h = dep(I, "d.zip", b.getvalue()).get_data(as_text=True)
+assert h.count('type="checkbox" name="partie') == 1 and f'name="donnee:{dn[0][8:]}"' in h and 'name="donnee:calcul.csv"' in h and "Colonnes nominatives" in h and 'name="donnee:noms.csv"' not in h, h[1500:5000]
+I.poster("/p/1/retour", **{"acte": "reprendre", "retour": re.search(r'name="retour" value="(\d+)"', h)[1], f"partie{P['Discussion']}": re.search(r'name="partie\d+" value="(\d+)"', h)[1], "donnee:calcul.csv": "1"}); assert der("Discussion")[1].startswith("En tête.") and un("SELECT nature FROM donnees WHERE projet=1 AND lieu='calcul.csv'") == "traitée" and un("SELECT count(*) FROM retours") == 0
+
+# lien de lecture : une page, un manuscrit, jusqu'à sa date ; coupé, il ferme aussitôt
+maquette.semer(con); A.app.config.update(OCULARIUM="http://ocu", LIAISON="k" * 64); lien = lambda **f: re.search(r'value="(http[^"]+/lire/([\w-]+))"', D.poster("/p/1/proprietes", acte="lien", nom="Pr Jury", jours="15", **f).get_data(as_text=True))[2]; j1, j2 = lien(), lien(lames="1"); assert un("SELECT count(*) FROM liens WHERE sha IN (?,?)", j1, j2) == 0 and R.lire("/p/1/proprietes").status_code == 403
+def invite(j): k = A.app.test_client(); k.lire = lambda u: k.get(u, headers={"Accept": "text/html"}); assert k.lire("/lire/" + j).location == "/lire"; return k
+K = invite(j1); h = K.lire("/lire").get_data(as_text=True); assert "Pr Jury" in h and "infiltration" in h and "<nav>" not in h and "Fichier" not in h and "Commentaire" not in h and "/figure/deroule" in h and K.lire("/p/1/figure/deroule").status_code == 200 and K.lire("/p/1/export.html").status_code == 200
+assert all(K.lire(u).location == "/lire" for u in ("/", "/p/1", "/p/1/donnees", "/p/1/mails", "/comptes", "/nouveautes", f"/p/1/partie/{P['Discussion']}")) and K.lire("/p/1/export.zip").status_code == 403 and K.lire(f"/p/{pid}/export.html").status_code == 404 and K.post("/p/1/tache", data={"texte": "x"}, headers={"Origin": "http://localhost"}).status_code == 403 and A.app.test_client().get("/lire/faux").status_code == 404
+ids_ = [i for i, in con.execute("SELECT id FROM liens ORDER BY id")]; con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,copie,quand,etat) VALUES(1,'Vue','brute','fichier','v.png','v.png','x','x')"); con.commit()
+with A.app.test_request_context(): nb = [len(x["donnees"]) for i in ids_ for x in liee(f"lien:{i}").json["projets"]]
+assert nb[0] == 0 and nb[1] >= 1 and len(liee(f"lien:{ids_[1]}").json["projets"]) == 1 and entrer(A.app.test_client(), f"lien:{ids_[0]}", j1, ip="77").status_code == 401 and I.lire("/lire/" + j1).location == "/lire"
+D.poster("/p/1/proprietes", acte="couper", lien=ids_[0]); assert K.lire("/lire").location.startswith("/connexion"); K = invite(j2); con.execute("UPDATE liens SET fin='2000-01-01'"); con.commit(); assert K.lire("/lire").status_code == 302 and "/connexion" in K.lire("/lire").location and "périmé" in K.lire("/lire/" + j2).get_data(as_text=True); A.app.config.update(OCULARIUM="", LIAISON="")
+
+# nouveautés : à qui relit, la demande ; à qui écrit, la relecture rendue et les réponses ; ouvrir la partie les éteint
+maquette.semer(con); P = {t: i for i, t in con.execute("SELECT id, titre FROM parties WHERE projet=1")}; I, D, R = client("chef", "interne"), client("chef", "directeur"), client("chef", "relecteur"); dit = lambda k: [x["dit"] for x in k.lire("/nouveautes").json]; time.sleep(1.1)
+for k in (I, D, R): [k.lire(f"/p/1/partie/{i}") for i in P.values()]
+time.sleep(1.1); mr = un("SELECT id FROM membres WHERE projet=1 AND role='relecteur'"); assert not dit(I) and not dit(R); I.poster(f"/p/1/partie/{P['Introduction']}/relecture", relecteur=mr); assert dit(R) == ["Relecture demandée"] and not dit(I) and not dit(X); rid = un("SELECT max(id) FROM relectures")
+h = R.lire("/p/1").get_data(as_text=True); assert "À voir" in h and f"/p/1/relecture/{rid}" in h; time.sleep(1.1); R.lire(f"/p/1/relecture/{rid}"); assert not dit(R) and f"/p/1/relecture/{rid}" in R.lire("/p/1").get_data(as_text=True)      # vue, mais encore à rendre
+R.poster(f"/p/1/relecture/{rid}/commenter", bloc=0, texte="Préciser."); assert not dit(I); R.poster(f"/p/1/relecture/{rid}/rendre", avis="avis"); assert dit(I) == ["Dr Alex Témoin a relu : simple avis, 1 remarque"] and not dit(R)
+time.sleep(1.1); I.lire(f"/p/1/partie/{P['Introduction']}"); R.lire(f"/p/1/partie/{P['Introduction']}"); assert not dit(I); time.sleep(1.1); I.poster(f"/p/1/commentaire/{un('SELECT max(id) FROM commentaires')}", acte="repondre", texte="Fait."); assert dit(R) == ["Camille Exemple a répondu à une remarque"] and not dit(I), (dit(R), dit(I))
+
+# sans TOTP : le mot de passe suffit, l'activation n'en demande pas ; avec, un compte sans code reste dehors
+A.app.config["SANS_TOTP"] = True; A.app.config["PORTE"].echecs.clear(); assert entrer(A.app.test_client(), "camille", "camille").status_code == 303 and entrer(A.app.test_client(), "chef", "chef").status_code == 303 and entrer(A.app.test_client(), "camille", "faux").status_code == 401
+with con: j = A.inviter(con, A.nouveau_compte(con, "Sans Code")).split("/")[-1]
+k = A.app.test_client(); h = k.get("/invitation/" + j).get_data(as_text=True); assert "otpauth" not in h and 'name="code"' not in h and k.post("/invitation/" + j, data=dict(mail="s@x.fr", mdp="mot de passe long", encore="mot de passe long"), headers={"Origin": "http://localhost"}).status_code == 200 and k.get("/", headers={"Accept": "text/html"}).status_code == 200
+A.app.config["SANS_TOTP"] = False; assert k.get("/").status_code == 401 and entrer(A.app.test_client(), "sans-code", "mot de passe long").status_code == 401 and entrer(A.app.test_client(), "camille", "camille").status_code == 401; A.app.config["PORTE"].echecs.clear()
 
 # démonstration publique : une copie par visiteur, rien ne sort
 sys.path.insert(0, str(A.Path(A.__file__).with_name("demo"))); import presenter

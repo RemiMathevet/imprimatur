@@ -95,7 +95,7 @@ def semer(con, fin=False):
         for (pid,) in con.execute("SELECT id FROM projets WHERE demo=1").fetchall():
             pa = f"(SELECT id FROM parties WHERE projet={pid})"; re = f"(SELECT id FROM relectures WHERE partie IN {pa})"; co = f"(SELECT id FROM commentaires WHERE relecture IN {re})"
             con.execute(f"UPDATE donnees SET issu=NULL WHERE projet={pid} AND origine='chemin'")      # un jeu donné par un chemin tient à ce serveur : il reste
-            for s in (f"tirages WHERE donnee IN (SELECT id FROM donnees WHERE projet={pid})", f"donnees WHERE projet={pid} AND origine!='chemin'", f"reponses WHERE commentaire IN {co}", f"commentaires WHERE relecture IN {re}", f"relectures WHERE partie IN {pa}", f"versions WHERE partie IN {pa}", *(f"{x} WHERE projet={pid}" for x in ("parties", "refs", "jalons", "mails", "jury", "images", "sigles", "taches", "envois", "membres"))):
+            for s in (f"tirages WHERE donnee IN (SELECT id FROM donnees WHERE projet={pid})", f"donnees WHERE projet={pid} AND origine!='chemin'", f"reponses WHERE commentaire IN {co}", f"commentaires WHERE relecture IN {re}", f"relectures WHERE partie IN {pa}", f"versions WHERE partie IN {pa}", f"lectures WHERE partie IN {pa}", *(f"{x} WHERE projet={pid}" for x in ("parties", "refs", "jalons", "mails", "jury", "images", "sigles", "taches", "envois", "membres"))):
                 con.execute("DELETE FROM " + s)
         limite = next(d for a in (0, 1) if (d := date(date.today().year + a, 10, 31)) - date.today() > timedelta(240)); visee = limite - timedelta(156)
         while visee.weekday() > 4: visee -= timedelta(1)

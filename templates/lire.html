@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block titre %}{{ p.titre if p else 'Lien périmé' }}{% endblock %}{% block corps %}{% if not p %}<h1>Lien périmé</h1><p>Ce lien de lecture a pris fin ou a été coupé. Demande-en un autre à la personne qui te l’a donné.</p>
+{% else %}<h1>{{ p.titre }}</h1><p class="doux">{% if p.auteurs %}{{ p.auteurs }}. {% endif %}{% if maj %}Texte au {{ maj|fr }}, encore en travail. {% endif %}Lecture ouverte à {{ g.qui }} jusqu’au {{ fin|fr }}.</p>
+<p class="boutons"><a class="btn" href="/p/{{ p.id }}/export.docx">Word</a><a class="btn" href="/p/{{ p.id }}/export.pdf">PDF</a>{% if g.lien.lames and OCULARIUM() %}<a class="btn" href="{{ OCULARIUM() }}/">Lames et photos</a>{% endif %}</p>
+<details><summary>Sommaire</summary><ul>{% for a, t, h in P %}<li><a href="#{{ a }}">{{ t }}</a></li>{% endfor %}</ul></details>
+{% for a, t, h in P %}<h2 id="{{ a }}">{{ t }}</h2><div class="texte"><div class="bloc">{{ h }}</div></div>{% else %}<p>Rien d’écrit pour l’instant.</p>{% endfor %}
+{% if R %}<h2>{{ 'References' if p.langue=='en' else 'Références' }}</h2><ol class="long">{% for r in R %}<li>{{ r }}</li>{% endfor %}</ol>{% endif %}
+<form method="post" action="/deconnexion"><button>Fermer la lecture</button></form>{% endif %}{% endblock %}
