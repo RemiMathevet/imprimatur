@@ -328,13 +328,15 @@ def interruption():
     # le vrai serveur, tué en plein travail : tout ce qui a été confirmé à l'écran est là au redémarrage. Et une sauvegarde prise pendant ce temps se rouvre ailleurs
     repartir(); con.close(); con = sqlite3.connect(d / "t.db"); con.execute("INSERT INTO guides(projet,nom,quand,etat) VALUES(1,'g','x','lecture en cours')"); con.commit(); con.close(); confirmes, pa = {}, P["Introduction"]
 
+    def tuer(p): os.killpg(p.pid, signal.SIGKILL); p.wait()      # le maître et le processus qui sert, d'un coup
+
     def servir():
         with socket.socket() as s: s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
-        p = subprocess.Popen([sys.executable, str(ICI / "app.py"), "--db", str(d / "t.db"), "--port", str(port), "--sans-totp"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); u = f"http://127.0.0.1:{port}"
+        p = subprocess.Popen([sys.executable, str(ICI / "app.py"), "--db", str(d / "t.db"), "--port", str(port), "--sans-totp"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); u = f"http://127.0.0.1:{port}"
         for _ in range(100):
             try: urllib.request.urlopen(u + "/connexion", timeout=2).read(); return p, u
             except OSError: time.sleep(.1)
-        p.kill(); raise SystemExit("le serveur n'a pas redémarré")
+        tuer(p); raise SystemExit("le serveur n'a pas redémarré")
 
     def navigateur(u):
         o = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())); poster = lambda ou, f: o.open(urllib.request.Request(u + ou, urllib.parse.urlencode(f).encode(), {"Origin": u, "Accept": "text/html"}), timeout=10)
@@ -351,8 +353,13 @@ def interruption():
         p, u = servir(); F = [threading.Thread(target=marteler, args=(u, tour, q)) for q in range(3)]; [f.start() for f in F]; avant_ = len(confirmes); fin = time.time() + 20
         while len(confirmes) < avant_ + 10 and time.time() < fin: time.sleep(.02)
         if tour == 1: copie = Path(tempfile.mkdtemp()) / "t.db"; s, c = sqlite3.connect(d / "t.db"), sqlite3.connect(copie); s.backup(c); s.close(); c.close(); promis = dict(confirmes)
-        time.sleep(random.random() / 5); p.send_signal(signal.SIGKILL); p.wait(); [f.join() for f in F]; saine(d / "t.db"); con = sqlite3.connect(d / "t.db"); la = {t for t, in con.execute("SELECT texte FROM versions")}; con.close(); assert len(confirmes) >= avant_ + 10 and confirmes.keys() <= la, confirmes.keys() - la
-    p, u = servir(); assert "Tour 3" in navigateur(u)("/p/1/apercu", dict(texte="Tour 3")).read().decode(); p.kill(); p.wait(); con = sqlite3.connect(d / "t.db"); assert "redémarrage" in valeur(con, "SELECT etat FROM guides WHERE nom='g'")
+        time.sleep(random.random() / 5); tuer(p); [f.join() for f in F]; saine(d / "t.db"); con = sqlite3.connect(d / "t.db"); la = {t for t, in con.execute("SELECT texte FROM versions")}; con.close(); assert len(confirmes) >= avant_ + 10 and confirmes.keys() <= la, confirmes.keys() - la
+    p, u = servir(); assert "Tour 3" in navigateur(u)("/p/1/apercu", dict(texte="Tour 3")).read().decode()
+    port = int(u.rsplit(":", 1)[1]); muets = [socket.create_connection(("127.0.0.1", port)) for _ in range(40)]      # la moitié n'achève pas sa demande, l'autre ne raccroche jamais : personne n'attend pour autant
+    for k, s in enumerate(muets): s.sendall(b"GET /connexion HTTP/1.1\r\nHost: x\r\n" + (b"X-a: " if k % 2 else b"\r\n"))
+    time.sleep(1); assert urllib.request.urlopen(u + "/connexion", timeout=5).status == 200
+    h = http.client.HTTPConnection("127.0.0.1", port, timeout=20); h.request("POST", "/connexion", b"0" * (41 << 20), {"Origin": u, "Content-Type": "application/x-www-form-urlencoded"}); r = h.getresponse(); assert r.status == 413 and "trop gros" in r.read().decode()      # l'explication arrive, pas une coupure
+    [s.close() for s in muets]; tuer(p); con = sqlite3.connect(d / "t.db"); assert "redémarrage" in valeur(con, "SELECT etat FROM guides WHERE nom='g'")
     for x in ("figures", "donnees"): shutil.copytree(d / x, copie.with_name(x))
     saine(copie); c = A.ouvrir(copie); A.app.config["DB"] = str(copie); assert "Tour 0" in "".join(t for t, in c.execute("SELECT texte FROM versions")) and Client("i").lire("/p/1/export.html").status_code == 200
     return f"{points} points d'arrêt, serveur tué 4 fois, {len(confirmes)} enregistrements confirmés et retrouvés"

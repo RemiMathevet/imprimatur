@@ -66,7 +66,7 @@ Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien 
     pip install -r requirements.txt        # plus LibreOffice (exports) et poppler-utils (lecture des PDF)
     python app.py --semer                  # crée la thèse fictive
     python app.py --admin "Prénom Nom"     # crée ton compte et affiche son lien d'activation
-    python app.py                          # http://127.0.0.1:5103 ; --sans-totp : mot de passe seul
+    python app.py                          # http://127.0.0.1:5103 ; --sans-totp : mot de passe seul ; servi par gunicorn, sous Linux ou macOS (Windows : WSL ou Docker)
     python test_imprimatur.py              # tout est fabriqué, rien ne sort ; --sans-soffice sans LibreOffice
     python test_stats.py                   # les statistiques, comparées à R ; test_stats.R refait les valeurs de R
     python test_solidite.py                # droits, concurrence, interruption, Word, exports ; un nom pour une seule famille

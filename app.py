@@ -2095,8 +2095,7 @@ if __name__ == "__main__":
     app.config.update(DB=a.db, AUTH_DB=a.auth_db, HOTE=a.hote, SANS_TOTP=a.sans_totp, MAIL_SCRIPT=a.mail_script, MAIL_A=a.mail_a, MAGOS=a.magos, MODELE=a.modele, RACINES=a.racine_export, RACINES_DONNEES=a.racine_donnees, OCULARIUM=a.ocularium.rstrip("/"), LIAISON=porte.cle_de(Path(a.db).with_name("liaison.key")) if a.ocularium else "")
     if a.admin:
         with ouvrir(a.db) as c: sys.exit("À ouvrir dans les sept jours : " + (f"http://127.0.0.1:{a.port}" if not a.hote else "") + inviter(c, nouveau_compte(c, a.admin, admin=True)))
-    with ouvrir(a.db) as c:                     # une lecture interrompue par un redémarrage ne reste pas « en cours »
-        c.execute("UPDATE guides SET etat='échec de la lecture (redémarrage)' WHERE etat='lecture en cours'")
+    ouvrir(a.db).close()                        # créée ou mise à jour avant de servir ; rien d'ouvert ne passe au processus qui sert
     if a.demo:
         import maquette
         v = Path(a.db).parent / "visites"; v.mkdir(exist_ok=True); app.config.update(VISITES=str(v), PIXELS=20_000_000, MAX_CONTENT_LENGTH=8 << 20, MAGOS=None, MAIL_SCRIPT=None)
@@ -2105,5 +2104,34 @@ if __name__ == "__main__":
             app.config["PRIVE"] = json.loads((d / "compte.json").read_text()) | {"db": str(d / "demo.db")}; (d / "compte.json").unlink()
         for x in (a.db, *([app.config["PRIVE"]["db"]] if app.config["PRIVE"] else [])):
             with ouvrir(x) as c: maquette.semer(c); maquette.guide(c); maquette.dossiers(c, a.racine_donnees)
+            c.close()
     installer(); os.chmod(a.db, 0o600)                       # la base peut porter une clé Zotero
-    app.run(host=a.ecoute, port=a.port, threaded=True)
+    import socket, struct, time
+    from gunicorn.app.base import BaseApplication
+    from gunicorn.workers.gthread import ThreadWorker
+
+    def couper_les_muets(arbitre):              # une connexion qui n'envoie plus rien rend son fil après 30 s ; le système passe ce réglage à chaque connexion acceptée
+        for e in arbitre.LISTENERS: e.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, struct.pack("ll", 30, 0))
+
+    class Fils(ThreadWorker):
+        def handle(self, conn):                 # raccrocher dans le fil de la requête : gunicorn attend l'autre bout 2 s dans sa boucle commune, et n'accepte plus personne pendant ce temps
+            r = super().handle(conn)
+            if r is False:                      # et lire ce qui arrive encore : sinon « Fichier trop gros » se perd dans une coupure
+                fin = time.monotonic() + 120
+                try:
+                    conn.sock.shutdown(socket.SHUT_WR); conn.sock.settimeout(2)
+                    while time.monotonic() < fin and conn.sock.recv(1 << 20): pass
+                except OSError: pass
+                try: conn.sock.shutdown(socket.SHUT_RD)
+                except OSError: pass
+            return r
+
+    class Serveur(BaseApplication):
+        def load_config(self):                  # un seul processus : essais de mot de passe, verrous et travaux en cours vivent en mémoire. ponytail: 100 fils ; au-delà, nginx devant
+            for k, v in dict(bind=a.ecoute if a.ecoute.startswith("unix:") else f"[{a.ecoute}]:{a.port}" if ":" in a.ecoute else f"{a.ecoute}:{a.port}", workers=1, worker_class=Fils, threads=100, keepalive=0, timeout=120,
+                             limit_request_line=8190, umask=0o022, accesslog="-", control_socket_disable=True, when_ready=couper_les_muets).items(): self.cfg.set(k, v)
+
+        def load(self):                         # à chaque démarrage du processus qui sert : une lecture interrompue ne reste pas « en cours »
+            with ouvrir(a.db) as c: c.execute("UPDATE guides SET etat='échec de la lecture (redémarrage)' WHERE etat='lecture en cours'")
+            c.close(); return app
+    Serveur().run()
