@@ -4,6 +4,7 @@ $("[data-auto]")?.addEventListener("change", e => e.target.form.submit());
 document.addEventListener("click", e => document.querySelectorAll(".menu[open]").forEach(m => m.contains(e.target) || (m.open = false)));
 document.addEventListener("keydown", e => e.key === "Escape" && document.querySelectorAll(".menu[open]").forEach(m => { m.open = false; $("summary", m).focus(); }));
 if ($("[data-recharge]")) setTimeout(() => location.reload(), 5000);
+document.addEventListener("click", e => { const b = e.target.closest("[data-propose]"); if (b) $(`[name="${b.dataset.propose}"]`).value = b.textContent; });
 const lu = $("[data-enregistre]"); if (lu) localStorage.removeItem("brouillon-" + lu.dataset.enregistre);
 
 const depot = $("[data-depot]");

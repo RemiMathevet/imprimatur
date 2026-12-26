@@ -1,22 +1,25 @@
 """python test_imprimatur.py — base, comptes et réponses de Crossref, de Zotero et du modèle fabriqués ; rien ne sort de la machine."""
-import base64, hashlib, http.server, io, json, re, sqlite3, subprocess, sys, tempfile, threading, zipfile
+import hashlib, http.server, io, json, re, sqlite3, subprocess, sys, tempfile, threading, time, zipfile
 from datetime import date, timedelta
 from pathlib import Path
 
 sys.modules["app"] = sys.modules.get("app") or __import__("app")
 from PIL import Image
-import app as A, ia, importer, maquette, planche, sigles, synchro
+import app as A, ia, importer, maquette, planche, porte, sigles, synchro
 
 d = Path(tempfile.mkdtemp()); auth, base = d / "auth.db", d / "t.db"
-c = sqlite3.connect(auth); c.execute("CREATE TABLE users(username, password, salt, role, active)")
-c.executemany("INSERT INTO users VALUES(?,?,?,?,1)", [(u, hashlib.sha256(b"sel" + u.encode()).hexdigest(), "sel", r) for u, r in (("chef", "admin"), ("autre", "user"), ("camille", "user"))]); c.commit(); c.close()
-A.app.config.update(DB=str(base), AUTH_DB=str(auth), TESTING=True); con = A.ouvrir(base); maquette.semer(con)
+c = sqlite3.connect(auth); c.execute("CREATE TABLE users(username, password, salt, role, active, totp_secret)"); OTP = porte.secret_neuf()
+c.executemany("INSERT INTO users VALUES(?,?,?,?,1,?)", [(u, hashlib.sha256(b"sel" + u.encode()).hexdigest(), "sel", r, s) for u, r, s in (("chef", "admin", OTP), ("sanscode", "admin", ""), ("simple", "user", OTP))]); c.commit(); c.close()
+A.app.config.update(DB=str(base), AUTH_DB=str(auth), TESTING=True); con = A.ouvrir(base); maquette.semer(con); A.installer()
+with con:
+    for u in ("autre", "camille", "lecteur"): con.execute("INSERT INTO comptes(cle,nom,mdp,totp,lecture,active) VALUES(?,?,?,?,?,'x')", (u, u.title(), porte.hacher(u), OTP, int(u == "lecteur")))
 un = lambda s, *a: (con.execute(s, a).fetchone() or [None])[0]
 P = {t: i for i, t in con.execute("SELECT id, titre FROM parties")}; M = {r: i for i, r in con.execute("SELECT id, role FROM membres")}
 
 
 def client(compte, role=None):
-    k = A.app.test_client(); h = {"Authorization": "Basic " + base64.b64encode(f"{compte}:{compte}".encode()).decode(), "Origin": "http://localhost"}
+    k = A.app.test_client(); h = {"Origin": "http://localhost", "Accept": "text/html"}
+    with k.session_transaction() as s: s.update(c=compte, j=A.app.config["PORTE"].jeton(A.chercher(compte)))
     if role: k.set_cookie("comme", str(un("SELECT id FROM membres WHERE projet=1 AND role=?", role)))
     k.lire = lambda u: k.get(u, headers=h); k.poster = lambda u, **f: k.post(u, data=f, headers=h); k.entetes = h
     return k
@@ -25,7 +28,9 @@ def client(compte, role=None):
 I, D, R = client("chef", "interne"), client("chef", "directeur"), client("chef", "relecteur"); X = client("autre")
 
 # accès : sans compte, compte étranger au projet, POST venu d'un autre site
-assert A.app.test_client().get("/").status_code == 401 and X.lire("/p/1").status_code == 404 and X.lire("/p/1/figure/deroule").status_code == 404 and b"villite" not in X.lire("/").data
+nu = A.app.test_client(); assert nu.get("/").status_code == 401 and nu.get("/p/1", headers={"Accept": "text/html"}).location == "/connexion?suite=/p/1" and nu.post("/p/1/tache", headers={"Origin": "http://localhost"}).status_code == 401
+# la thèse fictive se lit avec tout compte, sans rien pouvoir y faire
+assert X.lire("/p/1").status_code == 200 and X.poster("/p/1/tache", texte="x").status_code == X.poster(f"/p/1/partie/{un('SELECT id FROM parties')}/relecture").status_code == X.lire("/comptes").status_code == 403 and "Commencer une relecture" not in X.lire(f"/p/1/partie/{un('SELECT id FROM parties')}").get_data(as_text=True)
 assert I.post("/p/1/calendrier", data={"acte": "mail"}, headers=I.entetes | {"Origin": "http://ailleurs"}).status_code == 403
 for k in (I, D, R):
     for u in ["/", "/p/1", "/p/1/calendrier", "/p/1/figures", "/p/1/references", "/p/1/permis", "/p/1/ia", "/p/1/mails"] + [f"/p/1/partie/{i}" for i in P.values()]: assert k.lire(u).status_code == 200, u
@@ -151,9 +156,76 @@ assert [e for e, in con.execute("SELECT etat FROM envois ORDER BY id")] == ["dé
 # migration : une base de la première version s'ouvre et garde son contenu
 v1 = d / "v1.db"; m = sqlite3.connect(v1); m.executescript(A.SCHEMA); m.execute("INSERT INTO projets(id,titre,type,des,limite,visee) VALUES(7,'ancien','t','d','2027-10-31','2027-05-28')"); m.commit(); m.close(); m = A.ouvrir(v1); assert m.execute("SELECT titre, genre, langue FROM projets").fetchone()[:] == ("ancien", "these", "fr"); m.close()
 
+# connexion : mot de passe ET code, code à usage unique, appareil reconnu, essais limités, comptes sans TOTP refusés
+def entrer(k, i, m, c="", **h): return k.post("/connexion", data=dict(identifiant=i, mdp=m, code=c, suite="/p/1"), headers={"Origin": "http://localhost", "CF-Connecting-IP": h.get("ip", "1.1.1.1")})
+code = lambda s, d=0: porte.code_totp(s, int(time.time() // 30) + d); k = A.app.test_client()
+assert entrer(k, "chef", "chef").status_code == entrer(k, "chef", "chef", "000000" if code(OTP) != "000000" else "000001").status_code == entrer(k, "chef", "faux", code(OTP)).status_code == 401 and k.get("/").status_code == 401
+bonc = code(OTP); r = entrer(k, "chef", "chef", bonc); assert r.status_code == 303 and r.location == "/p/1" and k.get("/").status_code == 200 and entrer(A.app.test_client(), "chef", "chef", bonc).status_code == 401
+k.post("/deconnexion", headers={"Origin": "http://localhost"}); assert k.get("/").status_code == 401 and entrer(k, "chef", "chef").status_code == 303      # même appareil : pas de code
+assert entrer(A.app.test_client(), "sanscode", "sanscode", ip="2").status_code == entrer(A.app.test_client(), "simple", "simple", code(OTP), ip="2").status_code == 401
+z = A.app.test_client(); assert [entrer(z, "camille", "non", ip="3").status_code for _ in range(6)] == [401] * 5 + [429] and entrer(z, "camille", "camille", code(OTP), ip="3").status_code == 429
+for mauvais in ("//ailleurs", "https://ailleurs", "/\\ailleurs"): assert porte.Porte and k.post("/connexion", data=dict(identifiant="chef", mdp="chef", suite=mauvais), headers={"Origin": "http://localhost", "CF-Connecting-IP": "4"}).location == "/"
+# compte créé par lien : usage unique, codes de secours, coupure immédiate ; compte partagé en lecture seule
+lien = lambda h: re.search(r"/invitation/[\w-]+", h)[0]; chemin = lien(I.poster("/comptes", acte="creer", nom="Zoé Essai", genre="personnel").get_data(as_text=True)); n = A.app.test_client(); h = n.get(chemin).get_data(as_text=True); sec = re.search(r"secret=(\w+)", h)[1]
+act = lambda k, u, **f: k.post(u, data=f, headers={"Origin": "http://localhost", "CF-Connecting-IP": "5"}); mdp = "phrase assez longue"
+assert act(n, chemin, mail="zoe@exemple.fr", mdp="court", encore="court", code=code(sec)).status_code == act(n, chemin, mail="zoe@exemple.fr", mdp=mdp, encore=mdp, code="abc").status_code == 400
+r = act(n, chemin, mail="Zoe@exemple.fr", mdp=mdp, encore=mdp, code=code(sec)); codes = re.findall(r"[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}", r.get_data(as_text=True)); assert r.status_code == 200 and len(codes) == 8 and n.get("/").status_code == 200 and n.get("/comptes").status_code == 403 and A.app.test_client().get(chemin).status_code == 404
+w = A.app.test_client(); assert entrer(w, "zoe@exemple.fr", mdp, codes[0], ip="6").status_code == 303 and entrer(A.app.test_client(), "zoe-essai", mdp, codes[0], ip="6").status_code == 401 and codes[1] not in json.dumps(un("SELECT secours FROM comptes WHERE cle='zoe-essai'"))
+I.poster("/comptes", acte="actif", id=un("SELECT id FROM comptes WHERE cle='zoe-essai'")); assert w.get("/").status_code == n.get("/").status_code == 401
+chemin = lien(I.poster("/comptes", acte="creer", nom="Interne", genre="partage").get_data(as_text=True)); s_ = A.app.test_client(); act(s_, chemin, mdp=mdp, encore=mdp); assert s_.get("/p/1").status_code == 200 and act(s_, "/nouveau", nom="x").status_code == 403 and entrer(A.app.test_client(), "interne", mdp, ip="7").status_code == 303
+# lecteur d'un vrai manuscrit : il lit, n'écrit rien, même avec un compte personnel
+C.poster(f"/p/{pid}/proprietes", acte="membre", nom="Lec", role="lecteur", compte="autre"); assert X.lire(f"/p/{pid}").status_code == 200 and "reste" not in X.lire(f"/p/{pid}").get_data(as_text=True) and X.poster(f"/p/{pid}/partie/{pa}/relecture").status_code == 403
+# sigles proposés : liste courante et autres manuscrits, sans rien appliquer
+con.execute("INSERT INTO versions(partie,n,texte,quand,note) VALUES((SELECT id FROM parties WHERE projet=1 AND titre='Discussion'),90,'Une IHC et une VEI.','2026-01-01','')"); con.commit(); h = I.lire("/p/1/sigles").get_data(as_text=True); assert "immunohistochimie</button>" in h and "immunohistochimie" not in I.lire("/p/1/export.html").get_data(as_text=True)
+
+# données : tableaux lus et figés, nominatif refusé, rien d'ouvert hors des dossiers déclarés, tableau du manuscrit tiré et surveillé
+import donnees as DN, openpyxl
+def xl(**F):
+    w = openpyxl.Workbook(); w.remove(w.active)
+    for k, L in F.items(): f = w.create_sheet(k); [f.append(l) for l in L]; f.sheet_state = "hidden" if k == "cachee" else "visible"
+    o = io.BytesIO(); w.save(o); return o.getvalue()
+def refuse(o, n):
+    try: DN.sain(o, n)
+    except DN.Refus as e: return str(e)
+assert DN.lire("a;b\n1;é\n".encode("cp1252"), "x.csv") == {"": (["a", "b"], [["1", "é"]])} and DN.lire(xl(f=[["a", "n"], ["x", 3.0]]), "x.xlsx") == {"f": (["a", "n"], [["x", "3"]])} and DN.lire(b'[{"a":1},{"b":[2]}]', "x.json")[""][1] == [["1", ""], ["", "[2]"]]
+for c in ("Nom", "PRÉNOM", "Date de naissance", "n° de cas", "IPP", "nom_patiente", "E-mail", "Numéro de sécurité sociale", "birth_date", "last name"): assert "nominatives" in (refuse(f"{c},x\nv,1\n".encode(), "x.csv") or ""), c
+for c in ("lame", "gene name", "nombre", "grade", "nom du gène", "case_control", "age", "terme"): assert refuse(f"{c},x\nv,1\n".encode(), "x.csv") is None, c
+assert refuse(b"id,x\n24P01234,1\n24P01235,2\n", "x.csv") and refuse(b"id,x\nGTEX-1117F-0003,1\nENSG00000139618,2\n", "x.csv") is None and refuse(xl(f=[["a"], [1]], cachee=[["Nom"], ["x"]]), "x.xlsx") and refuse(b'{"p":[{"prenom":"x"}]}', "x.json") and refuse(b"PK", "x.xlsx") == "Fichier illisible (BadZipFile)."
+u = f"/p/{pid}/donnees"; vus = lambda: un("SELECT count(*) FROM donnees WHERE projet=?", pid)
+def ajoute(k, **f): return k.poster(u, **({"nature": "brute"} | f))
+assert ajoute(X, nom="x", origine="chemin", lieu="/x").status_code == 403 and X.lire(u).status_code == 200
+r = ajoute(C, nom="Grades", origine="fichier", fichier=(io.BytesIO(b"lame;grade\n1;bas\n2;haut\n"), "../g.csv")); assert r.status_code == 302 and un("SELECT lieu FROM donnees WHERE nom='Grades'") == "g.csv"
+for f in (dict(fichier=(io.BytesIO(b"Nom;x\na;1\n"), "n.csv")), dict(fichier=(io.BytesIO(b"x"), "n.sav")), {}): assert ajoute(C, nom="Non", origine="fichier", **f).status_code == 400 and vus() == 1
+d1 = un("SELECT id FROM donnees WHERE nom='Grades'"); L_ = {f.name for f in A.Path(base).with_name("donnees").iterdir()}; assert un("SELECT copie FROM donnees WHERE id=?", d1) in L_ and C.lire(f"{u}/{d1}/fichier").data == b"lame;grade\n1;bas\n2;haut\n" and X.lire(f"{u}/{d1}/fichier").status_code == X.lire(f"{u}/{d1}").status_code == 403
+# chemins : seulement dans un dossier déclaré par l'administrateur, lui-même dans une racine du lancement
+ouvert, ferme = d / "ouvert", d / "ferme"; [x.mkdir() for x in (ouvert, ferme)]; (ouvert / "a.csv").write_text("a,b\n1,2\n"); (ferme / "s.csv").write_text("secret,b\n1,2\n"); (ouvert / "lien.csv").symlink_to(ferme / "s.csv"); (ouvert / "nom.csv").write_text("Nom,b\nx,2\n"); (ouvert / ".cle").write_text("x")
+A.app.config["RACINES_DONNEES"] = [str(ouvert)]; assert I.poster("/destinations", nom="f", cible=str(ferme), sens="lecture").status_code == 200 and not un("SELECT count(*) FROM destinations WHERE nom='f'") and I.poster("/destinations", nom="o", cible=str(ouvert), sens="lecture").status_code == 302
+for n_, l_ in (("ok", ouvert / "a.csv"), ("lien", ouvert / "lien.csv"), ("dehors", ferme / "s.csv"), ("remonte", f"{ouvert}/../ferme/s.csv"), ("cache", ouvert / ".cle")): assert ajoute(C, nom=n_, origine="chemin", lieu=str(l_)).status_code == 302
+etats = {r[0]: (r[1], r[2], r[3]) for r in con.execute("SELECT nom, etat, sha, id FROM donnees WHERE projet=?", (pid,))}; assert etats["ok"][0] == "lu" and all(etats[n_][:2] == ("noté sans être ouvert", None) for n_ in ("lien", "dehors", "remonte", "cache")) and all("secret" not in C.lire(f"{u}/{etats[n_][2]}").get_data(as_text=True) for n_ in ("lien", "dehors", "remonte"))
+assert ajoute(C, nom="n", origine="chemin", lieu=str(ouvert / "nom.csv")).status_code == ajoute(C, nom="n", origine="chemin", lieu="/x/24P01234.svs").status_code == ajoute(C, nom="n", origine="adresse", lieu="http://a:b@c/x").status_code == 400
+# nominatif : le chemin seul, jamais ouvert même dans un dossier déclaré, caché aux autres, absent des exports
+ajoute(C, nom="Patientes", origine="nominatif", lieu=str(ouvert / "nom.csv")); dn = un("SELECT id FROM donnees WHERE nom='Patientes'"); assert un("SELECT etat FROM donnees WHERE id=?", dn) == "jamais ouvert" and un("SELECT sha FROM donnees WHERE id=?", dn) is None
+assert "nom.csv" in C.lire(f"{u}/{dn}").get_data(as_text=True) and C.lire(f"{u}/{dn}/fichier").status_code == 404 and "Vérifier" not in C.lire(f"{u}/{dn}").get_data(as_text=True)
+z = zipfile.ZipFile(io.BytesIO(C.lire(f"/p/{pid}/export.zip").data)); m_ = z.read("donnees/MANIFEST.tsv").decode(); assert str(d) not in m_ and "nom.csv" not in m_ and "non diffusées" in m_ and any(n_.endswith("_g.csv") for n_ in z.namelist()) and len({l.count("\t") for l in m_.splitlines()}) == 1
+# adresses : seulement sous l'adresse déclarée, sans redirection
+assert DN.adresse_permise("http://h:1/a/x.csv", ["http://h:1/a"]) and not any(DN.adresse_permise(x, ["http://h:1/a"]) for x in ("http://h:1/ab", "http://h:2/a/x", "https://h:1/a/x", "http://h:1/a/../b", "http://h:1/a/%2e%2e/b", "http://u@h:1/a/x", "file:///a"))
+class Web(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(302 if "saut" in s.path else 200); s.send_header("Location", "/a/x.csv"); s.end_headers(); s.wfile.write(b"a,b\n1,2\n")
+    def log_message(*_): pass
+w = http.server.HTTPServer(("127.0.0.1", 0), Web); threading.Thread(target=w.serve_forever, daemon=True).start(); wb = f"http://127.0.0.1:{w.server_port}/a"; ajoute(C, nom="avant", origine="adresse", lieu=wb + "/x.csv"); assert un("SELECT etat FROM donnees WHERE nom='avant'") == "noté sans être ouvert"
+I.poster("/destinations", nom="w", cible=wb, sens="lecture"); assert ajoute(C, nom="web", origine="adresse", lieu=wb + "/x.csv").status_code == 302 and un("SELECT etat FROM donnees WHERE nom='web'") == "lu" and ajoute(C, nom="saut", origine="adresse", lieu=wb + "/saut.csv").status_code == 400; w.shutdown()
+# tableau : ajouté au texte, signalé quand les données changent, refait sur demande
+ok = etats["ok"][2]; assert C.poster(f"{u}/{ok}", acte="tableau", partie=pa, feuille="", colonne=["0", "1"], titre="Un {titre}").status_code == 302; T_ = lambda: un("SELECT texte FROM versions WHERE partie=? ORDER BY n DESC LIMIT 1", pa); assert T_().endswith("Table: Un titre {#tbl:d-ok}\n\n| a | b |\n| --- | --- |\n| 1 | 2 |") and "ont changé" not in C.lire(f"/p/{pid}").get_data(as_text=True)
+(ouvert / "a.csv").write_text("a,b\n1,9\n"); C.poster(f"{u}/{ok}", acte="verifier"); assert un("SELECT etat FROM donnees WHERE id=?", ok) == "changé" and C.poster(f"{u}/{ok}", acte="tableau", partie=pa, feuille="", colonne="0", titre="x").status_code == 400
+C.poster(f"{u}/{ok}", acte="adopter"); assert "ont changé" in C.lire(f"/p/{pid}").get_data(as_text=True); C.poster(f"{u}/{ok}", acte="refaire", tirage=un("SELECT id FROM tirages WHERE donnee=?", ok)); assert T_().endswith("| 1 | 9 |") and "ont changé" not in C.lire(f"/p/{pid}").get_data(as_text=True) and C.poster(f"{u}/{ok}", acte="retirer").status_code == 400
+cp = A.Path(base).with_name("donnees") / un("SELECT copie FROM donnees WHERE id=?", d1); assert cp.exists() and C.poster(f"{u}/{d1}", acte="retirer").status_code == 302 and not cp.exists() and C.lire(f"{u}/{d1}").status_code == 404
+# les 120 lames fictives donnent bien le kappa du tableau
+g_ = [l.split(";")[1:] for l in next(f for f in A.Path(base).with_name("donnees").glob("*.csv") if f.read_text().startswith("lame;lecteur_1")).read_text().split()[1:]]; po = sum(a == b for a, b in g_) / 120; p1, p2 = (sum(x[i] == "bas" for x in g_) / 120 for i in (0, 1)); pe = p1 * p2 + (1 - p1) * (1 - p2); assert len(g_) == 120 and round((po - pe) / (1 - pe), 2) == .61
+
 # démonstration publique : une copie par visiteur, rien ne sort
-dd = d / "demo"; (dd / "visites").mkdir(parents=True); m = A.ouvrir(dd / "demo.db"); maquette.semer(m); maquette.guide(m); m.close(); A.app.config.update(DB=str(dd / "demo.db"), VISITES=str(dd / "visites"), MAGOS=None)
-V, W = client("chef"), client("chef"); V.lire("/"); W.lire("/"); V.poster("/p/1/proprietes", acte="titre", titre="Titre de V", langue="fr"); assert b"Titre de V" in V.lire("/").data and b"Titre de V" not in W.lire("/").data and len(list((dd / "visites").iterdir())) == 2
+dd = d / "demo"; (dd / "visites").mkdir(parents=True); m = A.ouvrir(dd / "demo.db"); maquette.semer(m); maquette.guide(m); m.close(); A.app.config.update(DB=str(dd / "demo.db"), VISITES=str(dd / "visites"), MAGOS=None); A.app.config["PORTE"].echecs.clear()
+z = A.app.test_client(); assert entrer(z, "soffoet", "soffoet").status_code == 303 and z.get("/").status_code == 200 and entrer(A.app.test_client(), "chef", "chef", code(OTP, 1)).status_code == 401
+V, W = client("soffoet"), client("soffoet"); V.lire("/"); W.lire("/"); V.poster("/p/1/proprietes", acte="titre", titre="Titre de V", langue="fr"); assert b"Titre de V" in V.lire("/").data and b"Titre de V" not in W.lire("/").data and len(list((dd / "visites").iterdir())) == 3
 assert V.poster("/p/1/references", acte="verifier").status_code == 403 and V.lire("/destinations").status_code == 403 and "rétractée" in V.lire("/p/1/references").get_data(as_text=True) and "Interligne de 1,5" in V.lire("/p/1/ia").get_data(as_text=True)
 for u in ("/", "/nouveau", "/archives", "/p/1", "/p/1/figures", "/p/1/planche", "/p/1/sigles", "/p/1/permis", "/p/1/mails", "/p/1/envoyer", "/p/1/proprietes"): assert V.lire(u).status_code == 200, u
 print("OK")

@@ -1,0 +1,116 @@
+"""Jeux de données : lire un tableau, en prendre l'empreinte, refuser les colonnes nominatives. Rien ici ne modifie un fichier du service."""
+import csv, hashlib, io, json, re, unicodedata, urllib.parse, urllib.request, zipfile
+from datetime import datetime
+from pathlib import Path
+
+TABLEAUX = ("csv", "tsv", "xlsx", "json")
+LU_MAX, EMPREINTE_MAX, FICHIERS_MAX, LIGNES_MAX = 40 << 20, 1 << 30, 100_000, 1_000_000      # au-delà de 1 Go, seules la taille et la date font foi
+COLONNES = re.compile(r"(nom|noms|prenoms?|(nom|prenom|name) (de |du |d |of )?(la |the )?(patiente?|mere|pere|naissance|famille|usage|usuel|jeune fille|enfant)|patient name|(first|last|sur|full|family|given|maiden) ?names?|identite|"
+                      r"(date (de )?)?naissance|ne ?e? le|ddn|dob|date of birth|birth ?dates?|ipp|nip|nda|iep|nir|insee?|(numero|num|no|n) (de |d )?(securite sociale|secu|dossier|sejour|examen|cas|cr|compte rendu|prelevement)|securite sociale|"
+                      r"case (number|no|id)|accession( number| no)?|mrn|medical record number|adresse|address|code postal|e ?mail|mail|courriel|telephone|tel|portable|phone)")
+VALEURS = re.compile(r"[12]\d{12}(\d{2})?|\d{2}[A-Z]{1,3}\d{4,6}|[^@\s]+@[^@\s]+\.[a-z]{2,}", re.I)      # numéro de sécurité sociale, numéro d'examen, mail
+
+
+class Refus(Exception): pass
+
+
+def simple(s): return re.sub(r"[^a-z0-9]+", " ", unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode().lower()).strip()
+def ext(nom): return Path(nom).suffix.lower().lstrip(".")
+def case(v): return "" if v is None else str(int(v)) if isinstance(v, float) and v.is_integer() else v.isoformat() if hasattr(v, "isoformat") else str(v)
+
+
+def _cles(x):
+    if isinstance(x, dict):
+        for k, v in x.items(): yield k; yield from _cles(v)
+    elif isinstance(x, list):
+        for v in x: yield from _cles(v)
+
+
+def lire(octets, nom):
+    """{feuille: (colonnes, lignes)} ; Refus si ce n'est pas lisible. Un JSON qui n'est pas une liste de fiches rend ses clés, sans lignes."""
+    e = ext(nom)
+    try:
+        if e == "xlsx":
+            import openpyxl
+            with zipfile.ZipFile(io.BytesIO(octets)) as z:
+                if sum(i.file_size for i in z.infolist()) > 300 << 20: raise Refus("Classeur trop gros une fois ouvert.")
+            F = {f.title: [[case(v) for v in L] for L in f.iter_rows(values_only=True, max_row=LIGNES_MAX)] for f in openpyxl.load_workbook(io.BytesIO(octets), read_only=True, data_only=True).worksheets}
+        else:
+            try: t = octets.decode("utf-8-sig")
+            except UnicodeDecodeError: t = octets.decode("cp1252")
+            if e == "json":
+                x = json.loads(t)
+                if isinstance(x, list) and x and all(isinstance(y, dict) for y in x): C = list(dict.fromkeys(k for y in x for k in y)); return {"": (C, [[case(y.get(k)) if not isinstance(y.get(k), (dict, list)) else json.dumps(y[k], ensure_ascii=False) for k in C] for y in x])}
+                return {"": (list(dict.fromkeys(_cles(x))), [])}
+            sep = "\t" if e == "tsv" else max(";,\t|", key=t.split("\n", 1)[0].count); F = {"": [L for _, L in zip(range(LIGNES_MAX), csv.reader(io.StringIO(t, newline=""), delimiter=sep))]}
+    except Refus: raise
+    except Exception as x: raise Refus(f"Fichier illisible ({type(x).__name__}).")
+    out = {}
+    for f, L in F.items():
+        L = [l for l in L if any(l)]
+        if L: n = max(map(len, L)); out[f] = ([c or f"colonne {i + 1}" for i, c in enumerate(L[0] + [""] * (n - len(L[0])))], [l + [""] * (n - len(l)) for l in L[1:]])
+    if not out: raise Refus("Fichier vide.")
+    return out
+
+
+def nominatives(T):
+    """Colonnes qui désignent une personne, d'après leur nom ou leurs valeurs. Un garde-fou, pas une garantie : une colonne mal nommée peut passer."""
+    N = []
+    for C, L in T.values():
+        for i, c in enumerate(C):
+            V = [v for l in L if (v := l[i].strip())]
+            if COLONNES.fullmatch(simple(c)) or VALEURS.fullmatch(c.strip()) or V and sum(bool(VALEURS.fullmatch(v)) for v in V) >= max(1, len(V) // 5): N.append(c)
+    return list(dict.fromkeys(N))
+
+
+def sain(octets, nom):
+    """Lit et vérifie ; rend les feuilles."""
+    T = lire(octets, nom)
+    if N := nominatives(T): raise Refus(f"Colonnes nominatives : {', '.join(N[:6])}. Retire-les, ou déclare ces données « nominatives » : seul leur chemin sera noté.")
+    return T
+
+
+def permis(chemin, dossiers):
+    """Chemin réel s'il est dans un dossier déclaré (liens symboliques suivis, fichiers cachés exclus), sinon None."""
+    if not chemin.startswith("/") or "\0" in chemin: return None
+    try: p = Path(chemin).resolve()
+    except OSError: return None
+    return p if any(p.is_relative_to(r := Path(d).resolve()) and not any(x.startswith(".") for x in p.relative_to(r).parts) for d in dossiers) else None
+
+
+def adresse_permise(url, bases):
+    u = urllib.parse.urlparse(url); ici = lambda x: (x.scheme, x.hostname, x.port)
+    return u.scheme in ("http", "https") and not u.username and ".." not in urllib.parse.unquote(urllib.parse.unquote(u.path)) and any(ici(u) == ici(b := urllib.parse.urlparse(x)) and (u.path + "/").startswith(b.path.rstrip("/") + "/") for x in bases)
+
+
+class SansDetour(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k): return None      # une redirection mènerait hors de l'adresse déclarée
+
+
+def telecharger(url):
+    try:
+        with urllib.request.build_opener(SansDetour).open(urllib.request.Request(url, headers={"User-Agent": "imprimatur/0.1"}), timeout=30) as r: o = r.read(LU_MAX + 1)
+    except Exception as x: raise Refus(f"L'adresse ne répond pas ({getattr(x, 'code', '') or type(x).__name__}).")
+    if len(o) > LU_MAX: raise Refus("Fichier de plus de 40 Mo : note-le sans le lire.")
+    return o
+
+
+def mesurer(p, empreinte=True):
+    """(taille, date de modification, SHA-256 ou None, nombre de fichiers ou None) d'un fichier ou d'un dossier."""
+    date = lambda t: datetime.fromtimestamp(t).isoformat(timespec="seconds")
+    if p.is_dir():
+        n = taille = quand = 0
+        for f in p.rglob("*"):
+            if f.is_file(): s = f.stat(); n += 1; taille += s.st_size; quand = max(quand, s.st_mtime)
+            if n >= FICHIERS_MAX: break
+        return taille, date(quand or p.stat().st_mtime), None, n
+    s = p.stat()
+    if not empreinte or s.st_size > EMPREINTE_MAX: return s.st_size, date(s.st_mtime), None, None
+    with open(p, "rb") as f: return s.st_size, date(s.st_mtime), hashlib.file_digest(f, "sha256").hexdigest(), None
+
+
+def markdown(T, feuille, colonnes, n):
+    C, L = T[feuille]; I = [i for i in colonnes if 0 <= i < len(C)]; net = lambda v: re.sub(r"\s+", " ", v).replace("|", "\\|").strip()
+    if not I: raise Refus("Choisis au moins une colonne.")
+    if len(L) > n: raise Refus(f"{len(L)} lignes : un tableau de manuscrit en porte {n} au plus. Dépose plutôt le tableau résumé, « traité », issu de celui-ci.")
+    return "\n".join("| " + " | ".join(x) + " |" for x in ([net(C[i]) for i in I], ["---"] * len(I), *([net(l[i]) for i in I] for l in L)))

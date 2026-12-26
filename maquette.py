@@ -1,4 +1,5 @@
 """Thèse FICTIVE de la maquette : personnes, lames et résultats inventés. Les articles cités existent, sauf le DOI piège."""
+import hashlib
 import json
 import random
 import shutil
@@ -93,7 +94,7 @@ def semer(con, fin=False):
         # le guide déjà lu et ses règles restent : les relire prend une minute de modèle
         for (pid,) in con.execute("SELECT id FROM projets WHERE demo=1").fetchall():
             pa = f"(SELECT id FROM parties WHERE projet={pid})"; re = f"(SELECT id FROM relectures WHERE partie IN {pa})"; co = f"(SELECT id FROM commentaires WHERE relecture IN {re})"
-            for s in (f"reponses WHERE commentaire IN {co}", f"commentaires WHERE relecture IN {re}", f"relectures WHERE partie IN {pa}", f"versions WHERE partie IN {pa}", *(f"{x} WHERE projet={pid}" for x in ("parties", "refs", "jalons", "mails", "jury", "images", "sigles", "taches", "envois", "membres"))):
+            for s in (f"tirages WHERE donnee IN (SELECT id FROM donnees WHERE projet={pid})", f"donnees WHERE projet={pid}", f"reponses WHERE commentaire IN {co}", f"commentaires WHERE relecture IN {re}", f"relectures WHERE partie IN {pa}", f"versions WHERE partie IN {pa}", *(f"{x} WHERE projet={pid}" for x in ("parties", "refs", "jalons", "mails", "jury", "images", "sigles", "taches", "envois", "membres"))):
                 con.execute("DELETE FROM " + s)
         limite = next(d for a in (0, 1) if (d := date(date.today().year + a, 10, 31)) - date.today() > timedelta(240)); visee = limite - timedelta(156)
         while visee.weekday() > 4: visee -= timedelta(1)
@@ -127,6 +128,13 @@ def semer(con, fin=False):
         con.execute("INSERT INTO images(projet,cle,fichier,largeur,hauteur,quand) VALUES(1,'deroule','deroule.png',1600,520,?)", (J(18),))
         for i in range(1, 5):                   # quatre dessins sans valeur médicale, pour essayer la planche tout de suite
             dessin(i).save(base / f"dessin{i}.png"); con.execute("INSERT INTO images(projet,cle,fichier,largeur,hauteur,quand,um_px) VALUES(1,?,?,800,600,?,?)", (f"dessin-{i}", f"dessin{i}.png", J(10), .5 if i % 2 else 1.))
+        # les mêmes 120 lames fictives que le tableau du texte : le kappa se recalcule
+        L = [x for (a_, b_), n in ((("bas", "bas"), 54), (("bas", "haut"), 13), (("haut", "bas"), 10), (("haut", "haut"), 43)) for x in [(a_, b_)] * n]; random.Random(1).shuffle(L); ici = base.with_name("donnees"); ici.mkdir(exist_ok=True); precedent = None
+        for nom, fichier, nature, script, texte in (("Grades des deux lecteurs", "grades.csv", "brute", None, "lame;lecteur_1;lecteur_2\n" + "".join(f"F{i:03d};{a_};{b_}\n" for i, (a_, b_) in enumerate(L, 1))),
+                                                    ("Accord entre les lecteurs", "accord.csv", "traitée", "comptage des paires de grades", "Lecteur 1;Lecteur 2;Lames\n" + "".join(f"{a_};{b_};{L.count((a_, b_))}\n" for a_ in ("bas", "haut") for b_ in ("bas", "haut")))):
+            o = texte.encode(); s = hashlib.sha256(o).hexdigest(); (ici / f"{s[:24]}.csv").write_bytes(o)
+            precedent = con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,copie,taille,sha,issu,script,quand,vu,etat) VALUES(1,?,?,'fichier',?,?,?,?,?,?,?,?,'copie figée')", (nom, nature, fichier, f"{s[:24]}.csv", len(o), s, precedent, script, J(30), J(30))).lastrowid
+        con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,quand,vu,etat) VALUES(1,'Correspondance lames et patientes','brute','nominatif','/poste-du-labo/these/correspondance.xlsx',?,?,'jamais ouvert')", (J(30), J(30)))
         refs = [(k, dict(c)) for k, c in REFS]
         if fin:
             refs = refs[:4]; refs[3][1]["issued"] = {"date-parts": [[1977]]}

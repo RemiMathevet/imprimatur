@@ -2,4 +2,7 @@
 *.db-*
 figures/
 publis.json
+secret.key
+donnees/
+sauvegardes/
 __pycache__/

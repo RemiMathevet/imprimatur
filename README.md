@@ -19,6 +19,20 @@ Suivi de thèse et d'article pour un service : écrire, relire, tenir les délai
 
 L'administrateur règle les destinations dans le menu : un dossier du serveur (un partage réseau monté), ou une adresse `http://` ou `https://`, nom ou IP, qui accepte le dépôt WebDAV (`PUT`). Les dossiers permis se donnent au lancement : `--racine-export /srv/theses`.
 
+## Données
+
+Une fiche par jeu : brut ou traité, d'où il vient, taille, empreinte SHA-256, licence, jeu dont il est tiré, script. Quatre origines :
+
+- **fichier déposé** (CSV, TSV, Excel, JSON) : copie figée, affichée, téléchargeable ;
+- **chemin sur le serveur** ou **adresse web, IP** : ouverts seulement si l'administrateur a déclaré le dossier ou l'adresse, sinon notés sans être ouverts. « Vérifier » dit si le fichier a changé ;
+- **nominatives** : seul le chemin sur la machine locale est noté, visible de l'auteur. Le fichier n'est jamais ouvert et le chemin ne sort dans aucun export.
+
+Un petit jeu devient un tableau du manuscrit ; si les données changent, le tableau est signalé et se refait d'un geste. L'export en archive porte un manifeste, et la page propose un brouillon de « Data availability ». Un fichier dont une colonne ressemble à un nom, une date de naissance, un numéro de dossier ou d'examen est refusé : c'est un garde-fou, pas une garantie.
+
+## Comptes
+
+Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien valable sept jours, une seule fois ; la personne choisit son mail et son mot de passe, règle son application et reçoit huit codes de secours. Les essais sont limités, un appareil est reconnu trente jours, couper un compte ferme ses sessions aussitôt. Un compte partagé n'a pas de code mais ne peut que lire. Un compte ne voit que la thèse fictive tant qu'on ne l'ajoute pas à un manuscrit.
+
 ## Articles tenus ailleurs
 
 `python synchro.py --db imprimatur.db publis.json` verse des manuscrits Markdown avec leurs références, figures, tableaux et liste de choses à faire, et se relance quand ils changent. Une partie retouchée dans Imprimatur n'est jamais écrasée. Le format est en tête du script.
@@ -27,21 +41,23 @@ L'administrateur règle les destinations dans le menu : un dossier du serveur (u
 
     pip install -r requirements.txt        # plus LibreOffice (exports) et poppler-utils (lecture des PDF)
     python app.py --semer                  # crée la thèse fictive
-    python app.py --auth-db auth.db        # http://127.0.0.1:5103
+    python app.py --admin "Prénom Nom"     # crée ton compte et affiche son lien d'activation
+    python app.py                          # http://127.0.0.1:5103
     python test_imprimatur.py              # tout est fabriqué, rien ne sort ; --sans-soffice sans LibreOffice
 
-`auth.db` : table `users(username, password, salt, role, active)`, mot de passe en argon2 ou SHA-256 salé. Un compte `admin` peut jouer chaque rôle de la thèse fictive.
+`--auth-db auth.db`, facultatif : les administrateurs d'un autre site entrent avec leur mot de passe et leur TOTP, table `users(username, password, salt, role, active, totp_secret)`. Un administrateur peut jouer chaque rôle de la thèse fictive.
+`--racine-donnees /srv/donnees` : dossier où l'administrateur peut ouvrir des lectures à l'onglet Données.
 Le service écoute en local : mettre un proxy HTTPS devant.
 L'IA passe par la file de travaux Magos (`--magos URL --modele NOM`, routes `/jobs`), un serveur maison devant llama.cpp. Pour un autre serveur, `ia.demander` est la seule fonction à changer.
 
 ## Ce qui sort de la machine
 
-Les DOI, vers Crossref et doi.org. Les demandes à l'API Zotero, si une bibliothèque est reliée. Les mails, si un script d'envoi est donné. Rien d'autre.
+Les DOI, vers Crossref et doi.org. Les demandes à l'API Zotero, si une bibliothèque est reliée. Les mails, si un script d'envoi est donné. La lecture des adresses de données déclarées par l'administrateur, et les envois au service. Rien d'autre.
 Pas de données de patient ici : ni dans le texte, ni sur les images.
 
 ## Limites
 
-Les délais livrés viennent du guide de Besançon (2025) ; ils se changent dans la page. Les mails ne partent que vers une seule adresse d'essai (`--mail-a`). Pas encore là : création des comptes, commentaires de l'IA sur le texte.
+Les délais livrés viennent du guide de Besançon (2025) ; ils se changent dans la page. Les mails ne partent que vers une seule adresse d'essai (`--mail-a`). Pas encore là : commentaires de l'IA sur le texte.
 
 ## Démonstration isolée
 
