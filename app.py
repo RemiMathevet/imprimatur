@@ -1110,8 +1110,8 @@ def liaison():
     P = []
     for p in mes_projets():
         projet(p["id"]); D = q("SELECT * FROM donnees WHERE projet=? ORDER BY id", p["id"]) if voit_lames() else []
-        P.append(dict(id=p["id"], titre=p["titre"], peut=g.m["role"] == "interne" and not p["archive"] and not app.config["VISITES"], donnees=[dict(id=d["id"], nom=d["nom"], chemin=str(c)) for d in D if (c := visible(d))]))
-    return jsonify(nom=g.qui, lecture=g.lecture or bool(app.config["VISITES"]), invite=bool(g.lien), projets=P)
+        P.append(dict(id=p["id"], titre=p["titre"], peut=g.m["role"] == "interne" and not p["archive"], donnees=[dict(id=d["id"], nom=d["nom"], chemin=str(c)) for d in D if (c := visible(d))]))
+    return jsonify(nom=g.qui, lecture=g.lecture, invite=bool(g.lien), espace=Path(g.visite).parent.name if app.config["VISITES"] else "", projets=P)
 
 
 def nombre(s):
