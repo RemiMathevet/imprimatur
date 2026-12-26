@@ -1389,6 +1389,7 @@ def produire(p, fmt):
         titres.append((int(m[1]), f"t{len(titres)}", Markup(re.sub(r"<[^>]+>", "", m[2])))); return f'<h{m[1]}><a name="{titres[-1][1]}"></a>{m[2]}</h{m[1]}>'
     corps = []
     for x in P:
+        if x["n"] and not x["texte"].strip(): continue              # vidée exprès : elle sort du document ; jamais écrite, elle reste « à écrire »
         titres.append((1, f"t{len(titres)}", x["titre"])); a = titres[-1][1]; corps.append((a, x["titre"], Markup(re.sub(r"<h([23])>(.*?)</h\1>", signet, rendre(x["texte"], num, large), flags=re.S)) if x["texte"] else None))
     if num and R: titres.append((1, "refs", "References" if p["langue"] == "en" else "Références"))
     F = list({f["cle"]: f for f in figures_de(pid)}.values()); court = lambda f: Markup(re.sub(r"</?p>", "", rendre(titre_court(CITE.sub("", poser_chiffres(f["legende"]))), num, large)))
@@ -1682,7 +1683,7 @@ def comparer(p, nomf, octets):
 @app.route("/p/<int:pid>/retour", methods=["GET", "POST"])
 def reprendre(pid):
     """Un manuscrit travaillé ailleurs revient : on montre ce qui change, puis chaque partie cochée devient une nouvelle version."""
-    p = projet(pid, "interne"); souci = None; ici = f"/p/{pid}/retour"
+    ouvrir_grand(); p = projet(pid, "interne"); souci = None; ici = f"/p/{pid}/retour"
     if request.method == "POST" and champ("acte") == "reprendre":
         r = un("SELECT * FROM retours WHERE id=? AND projet=?", request.form.get("retour", 0, int), pid)
         if not r: return redirect(ici)
@@ -1725,7 +1726,12 @@ def reprendre(pid):
 
 
 @app.errorhandler(413)
-def trop_gros(_): return "Fichier trop gros : 40 Mo au plus. Pour reprendre un manuscrit, le Word seul suffit.", 413
+def trop_gros(_): return f"Fichier trop gros : {request.max_content_length >> 20} Mo au plus. Pour reprendre un manuscrit, le Word seul suffit.", 413
+
+
+def ouvrir_grand():
+    """Un Word entier avec ses photos pèse vite plus que les 40 Mo d'un fichier ordinaire."""
+    if not app.config["VISITES"]: request.max_content_length = 200 << 20
 
 
 # --- lien de lecture : une page, sans compte, jusqu'à une date
@@ -1754,14 +1760,17 @@ def libre(gabarit, code=200, **k): return render_template(gabarit, p=None, m=Non
 
 @app.route("/nouveau", methods=["GET", "POST"])
 def nouveau():
+    ouvrir_grand()
     if request.method == "GET": return libre("nouveau.html", ROLES=ROLES, souci=None, F={})
     genre, langue, role = champ("genre"), champ("langue"), champ("role")
     if genre not in PLAN or langue not in MOTS or role not in ("interne", "directeur"): abort(400)
     refaire = lambda s: libre("nouveau.html", 400, ROLES=ROLES, souci=s, F=request.form)
     doc = None; f = request.files.get("fichier")
     if f and f.filename:
-        try: o = f.read(); doc = importer.lire_zip(o, cle_libre, neuf=True) if o[:2] == b"PK" else importer.lire(o.decode("utf-8"), None, None, cle_libre)
-        except Exception: return refaire("Fichier illisible : il faut un Markdown (.md) ou un zip exporté d'Imprimatur.")
+        o = f.read()
+        if o[:4] == b"\xd0\xcf\x11\xe0": return refaire("Ancien format Word (.doc), ou Word protégé par un mot de passe : enregistre-le en .docx, sans mot de passe.")
+        try: doc = importer.lire(o.decode("utf-8"), None, None, cle_libre) if o[:2] != b"PK" else importer.lire_word(o, cle_libre) if "word/document.xml" in zipfile.ZipFile(io.BytesIO(o)).namelist() else importer.lire_zip(o, cle_libre, neuf=True)
+        except Exception as e: app.logger.warning("fichier de départ illisible : %s", type(e).__name__); return refaire("Fichier illisible : il faut un Word (.docx), un Markdown (.md) ou un zip exporté d'Imprimatur.")
         langue = doc["langue"]
     titre_ = champ("titre") or (doc or {}).get("titre"); limite = visee = ""
     if not titre_ or not champ("nom"): return refaire("Il manque le titre ou ton nom.")
@@ -1770,7 +1779,9 @@ def nouveau():
         except ValueError: return refaire("Pour une thèse, donne la fin de la phase 2.")
     with seul() as c:
         pid, mid = creer(c, titre_[:300], genre, langue, role, champ("nom")[:120], g.compte, champ("des")[:200] or (doc or {}).get("affiliation", ""), champ("auteurs")[:500] or (doc or {}).get("auteurs", ""), limite, visee, vide=not doc)
-        if doc: verser(pid, mid, doc)
+        if doc:
+            n = lambda k, mot: f"{k} {mot}{'s' if k > 1 else ''}"; images_ = len(doc["images"]); suite_ = doc["alertes"] + verser(pid, mid, doc)
+            c.executemany("INSERT INTO taches(projet,texte) VALUES(?,?)", [(pid, t[:400]) for t in [f"Relire l'import de « {Path(f.filename).name[-80:]} » : {n(len(doc['parties']), 'partie')}, {n(len(doc['refs']), 'référence')}, {n(images_, 'image')}. Vérifie qu'aucune image ne montre ni étiquette, ni nom, ni numéro de cas.", *suite_]])
     return redirect(f"/p/{pid}")
 
 

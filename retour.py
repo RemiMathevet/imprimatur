@@ -5,7 +5,7 @@ Un paragraphe laissé intact revient au caractère près : rebaser() rend l'orig
 import difflib, html, io, json, re, zipfile
 import xml.etree.ElementTree as ET
 
-W, R_, A_ = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}", "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}", "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+W, R_, A_, PIC = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}", "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}", "{http://schemas.openxmlformats.org/drawingml/2006/main}", "{http://schemas.openxmlformats.org/drawingml/2006/picture}"
 MEMOIRE = "Références, pour mémoire"                     # dernière partie du Word de travail, jamais relue
 HAUT, BAS = str.maketrans("0123456789+-−=()n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁿ"), str.maketrans("0123456789+-−=()", "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎")
 NON_REPRIS = "notes de bas de page et de fin, équations, zones de texte, graphiques, objets incorporés, en-têtes, couleurs, soulignés, mise en page"      # montré partout où l'on emporte ou reprend un Word
@@ -30,8 +30,9 @@ def oui(pr, n): return val(pr, n, "0") not in ("0", "false", "none")
 
 
 class Mot:
-    def __init__(self, octets, taille_max=300 << 20):
-        self.z = zipfile.ZipFile(io.BytesIO(octets)); self.images, self.n = {}, 0
+    """citer, pour un Word commencé ailleurs : fonction(instruction d'un champ) → (cacher ce que Word affiche, Markdown à mettre à la place). Sans elle, on lit ce que Word affiche."""
+    def __init__(self, octets, taille_max=300 << 20, citer=None):
+        self.z = zipfile.ZipFile(io.BytesIO(octets)); self.images, self.n = {}, 0; self.citer, self.pile, self.notes, self.prises, self.restes, self.dans_tableau = citer, [], {}, set(), [], []
         if sum(i.file_size for i in self.z.infolist()) > taille_max: raise ValueError("archive trop grosse")
         self.styles = {}; self.listes = {}
         for s in self.xml("word/styles.xml").iter(W + "style"):
@@ -52,6 +53,33 @@ class Mot:
         if b"<!DOCTYPE" in o or b"<!ENTITY" in o: raise ValueError("document refusé")      # Word n'en écrit jamais
         return ET.fromstring(o)
 
+    def champ(self, quoi):
+        """Un champ de Word (référence, sommaire, renvoi) court sur plusieurs morceaux, parfois sur plusieurs paragraphes : début, instruction, séparation, texte affiché, fin."""
+        if quoi == "begin": self.pile.append(["", None]); return
+        if not self.pile: return
+        c = self.pile[-1]
+        if c[1] is None:
+            c[1], t = self.citer(c[0])
+            if t and not any(x[1] for x in self.pile[:-1]): yield "", t, True
+        if quoi == "end": self.pile.pop()
+
+    def note(self, genre, i):
+        """Une note de bas de page qui porte des références rend leurs appels, là où elle est appelée ; ce qu'elle dit d'autre est mis de côté."""
+        if genre not in self.notes: self.notes[genre] = {n.get(W + "id"): n for n in self.xml(f"word/{genre}s.xml").iter(W + genre)}
+        n, dehors = self.notes[genre].get(i), self.pile; self.pile = []
+        M = [m for p in (n.iter(W + "p") if n is not None else ()) for m in self.morceaux(p)]; self.pile = dehors; C = [m for m in M if m[2] and m[1].startswith("[@")]
+        if not C: return
+        self.prises.add((genre, i)); yield from C
+        if re.search(r"\w{2}", r := joindre([m for m in M if m not in C and m[0] != "image"])): self.restes.append(r)
+
+    def cadre(self, y):
+        """{image: (rognage gauche, haut, droite, bas, en parts de 1 ; quarts de tour)} : Word garde l'image entière et ne fait que cacher ses bords."""
+        D = {}
+        for p in y.iter(PIC + "pic"):
+            r, x = next(p.iter(A_ + "srcRect"), None), next(p.iter(A_ + "xfrm"), None); b = next(p.iter(A_ + "blip"), None)
+            if b is not None: D[b.get(R_ + "embed")] = tuple(max(0, int(r.get(c, 0)) / 1e5) if r is not None else 0 for c in "ltrb") + (round(int(x.get("rot", 0)) / 5400000) % 4 if x is not None else 0,)
+        return D
+
     def morceaux(self, e, cellule=False):
         """[(marques, texte)] d'un paragraphe ; une image donne ("image", clé). Ce que le suivi des modifications a supprimé n'est pas lu."""
         for x in e:
@@ -65,12 +93,17 @@ class Mot:
                 marque = "*" * (2 * (oui(pr, "b") or s == "strong") + (oui(pr, "i") or s == "emphasis")) + "`" * (s in ("source text", "html code", "verbatim char"))
                 for y in x:
                     k = y.tag.removeprefix(W)
+                    if self.citer:
+                        if k == "fldChar": yield from self.champ(y.get(W + "fldCharType")); continue
+                        if k == "instrText" and self.pile: self.pile[-1][0] += y.text or ""
+                        if any(c[1] for c in self.pile): continue
+                        if k in ("footnoteReference", "endnoteReference"): yield from self.note(k.removesuffix("Reference"), y.get(W + "id")); continue
                     if k == "t": c = re.sub(r"[\uf000-\uf0ff]", lambda m: symbole(police, ord(m[0])), y.text or ""); T = {"superscript": HAUT, "subscript": BAS}.get(v, {}); yield marque, c.translate(T) if T and all(ord(q) in T for q in c) else c, False
                     elif k == "sym": yield marque, symbole(y.get(W + "font") or "", int(y.get(W + "char") or "f000", 16)), False
                     elif k in ("tab", "ptab"): yield marque, " ", False
                     elif k in ("br", "cr") and y.get(W + "type") in (None, "textWrapping"): yield "", " " if cellule else "\\\n", True
                     elif k == "noBreakHyphen": yield marque, "\u2011", False
-                    elif k not in ("rPr", "instrText", "delText"): yield from (("image", c, True) for i in dict.fromkeys(b.get(R_ + "embed") for b in y.iter(A_ + "blip")) if (c := self.liens.get(i)))
+                    elif k not in ("rPr", "instrText", "delText"): yield from (("image", (c, self.cadre(y).get(i)) if self.citer else c, True) for i in dict.fromkeys(b.get(R_ + "embed") for b in y.iter(A_ + "blip")) if (c := self.liens.get(i)))
             elif t.endswith("}AlternateContent"): yield from self.morceaux(x[:1], cellule)      # deux écritures du même contenu : la première
             elif t not in ("commentRangeStart", "commentRangeEnd", "bookmarkStart", "bookmarkEnd", "proofErr"): yield from self.morceaux(x, cellule)
 
@@ -80,11 +113,13 @@ class Mot:
         """[(genre, texte)] ; genre : titre 1 à 6, « image », ou « » pour un paragraphe, une liste, un tableau."""
         out, liste, rang = [], None, {}
         for e in enfants(corps):
-            if e.tag == W + "tbl": out.append(("", self.tableau(e))); liste = None; continue
-            nom, niveau, (sn, sl) = self.style(e); M = [*self.morceaux(e)]; images = [m[1] for m in M if m[0] == "image"]; t = joindre([m for m in M if m[0] != "image"]); plan = val(e, "pPr/outlineLvl")
+            if e.tag == W + "tbl": self.dans_tableau = []; out.append(("", self.tableau(e))); out += [("image", i) for i in self.dans_tableau]; liste = None; continue      # une image posée dans un tableau passe dessous
+            nom, niveau, (sn, sl) = self.style(e)
+            if niveau: self.pile = []                                   # un sommaire mal refermé ne cache pas la suite
+            M = [*self.morceaux(e)]; images = [m[1] for m in M if m[0] == "image"]; t = joindre([m for m in M if m[0] != "image"]); plan = val(e, "pPr/outlineLvl")
             if plan and int(plan) < 9: niveau = int(plan) + 1
             out += [("image", i) for i in images]
-            if not t: continue
+            if not t or self.citer and re.match(r"toc \d|toc heading|table of figures", nom): continue      # sommaire et listes : l'export refait les siens
             num, lv = val(e, "pPr/numPr/numId", sn), val(e, "pPr/numPr/ilvl", sl) or "0"
             if niveau: out.append((niveau, t)); liste = None
             elif num and num != "0":
@@ -93,7 +128,7 @@ class Mot:
                 puce = lambda k: "- " if rang.get(k, (1, "bullet"))[1] in ("bullet", "none") else f"{rang[k][0]}. "
                 out[-1] = ("", (out[-1][1] + "\n" + " " * sum(len(puce(k)) for k in range(lv)) + puce(lv) + t.replace("\\\n", " ")).strip("\n"))
             else:
-                liste = None; out.append(("legende" if nom in ("caption", "légende") else "", "> " + t.replace("\n", "\n> ") if re.search("quot|citation|block text", nom) else re.sub(r"^(#|>|\+ )", r"\\\1", re.sub(r"^(\d+)([.)] )", r"\1\\\2", t))))
+                liste = None; out.append(("titre" if self.citer and nom in ("title", "titre") else "legende" if nom in ("caption", "légende") else "", "> " + t.replace("\n", "\n> ") if re.search("quot|citation|block text", nom) else re.sub(r"^(#|>|\+ )", r"\\\1", re.sub(r"^(\d+)([.)] )", r"\1\\\2", t))))
         return out
 
     def tableau(self, t):
@@ -102,7 +137,7 @@ class Mot:
             if l.find(f"{W}trPr/{W}del") is not None: continue
             C = []; cotes = []
             for c in enfants(l, ("tc",)):
-                suite = c.find(f"{W}tcPr/{W}vMerge"); T = "" if suite is not None and suite.get(W + "val") != "restart" else " ".join(x for p in c.iter(W + "p") if (x := joindre([m for m in self.morceaux(p, True) if m[0] != "image"])))
+                suite = c.find(f"{W}tcPr/{W}vMerge"); T = "" if suite is not None and suite.get(W + "val") != "restart" else " ".join(x for p in c.iter(W + "p") if (x := joindre([m for m in self.morceaux(p, True) if m[0] != "image" or self.dans_tableau.append(m[1])])))
                 larg = int(val(c, "tcPr/gridSpan", "1")); C += [T.replace("|", "\\|")] + [""] * (larg - 1); cotes += [COTES.get(val(c.find(W + "p"), "pPr/jc", ""), "---")] * larg
             L.append(C)
         n = max(map(len, L), default=0); L = [l + [""] * (n - len(l)) for l in L]; L.insert(1, (cotes + ["---"] * n)[:n])
@@ -141,11 +176,13 @@ def pertes(m, corps):
         if e.tag == W + "altChunk": dire("Document incorporé non repris"); continue
         for x in e.iter():
             k = x.tag.split("}")[-1]
+            if k in ("footnoteReference", "endnoteReference") and (k.removesuffix("Reference"), x.get(W + "id")) in m.prises: continue
             if k == "footnoteReference": dire("Note de bas de page non reprise", N.get(("footnote", x.get(W + "id")), ""))
             elif k == "endnoteReference": dire("Note de fin non reprise", N.get(("endnote", x.get(W + "id")), ""))
             elif k == "oMath": dire("Équation non reprise", texte(x))
             elif k == "txbxContent": dire("Zone de texte non reprise", texte(x))
             elif k == "chart": dire("Graphique non repris")
+            elif k == "wsp" and not texte(x): dire("Flèche ou forme dessinée par-dessus, non reprise")
             elif k in ("object", "imagedata"): dire("Objet incorporé non repris")
             elif x.tag == W + "sym" and symbole(x.get(W + "font") or "", int(x.get(W + "char") or "f000", 16)) == "\ufffd": dire(f"Symbole de la police {x.get(W + 'font')} remplacé par « \ufffd »")
             elif x.tag == W + "r" and texte(x) and (pr := x.find(W + "rPr")) is not None: mises |= {d for n, d in MISES.items() if val(pr, n, "none") not in ("none", "0", "false", "auto", "000000")}

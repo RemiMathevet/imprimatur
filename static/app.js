@@ -36,7 +36,19 @@ if (depot) for (const [t, on] of [["dragover", 1], ["dragleave", 0], ["drop", 0]
 const ed = $("#editeur");
 if (ed) {
   const z = $("#texte"), cle = "brouillon-" + ed.dataset.cle, depart = z.value, base = ed.base.value, vu = $("#apercu"), avis = $("#brouillon");
-  const garder = () => z.value === depart ? localStorage.removeItem(cle) : localStorage.setItem(cle, JSON.stringify({ base, t: z.value }));
+  // grand écran : le texte à gauche, le rendu à droite, qui suit ; petit écran : l'un ou l'autre
+  const grand = matchMedia("(min-width:1100px)"), voir = $("[data-voir]"), cote = () => grand.matches && localStorage.getItem("cote") !== "non"; let tour = 0, attente;
+  const rendre = async () => {
+    const n = ++tour, r = await fetch(ed.dataset.apercu, { method: "POST", body: new URLSearchParams({ texte: z.value, partie: ed.dataset.partie }) }); if (!r.ok) return;
+    const t = document.createElement("template"), la = {}; t.innerHTML = await r.text(); if (n !== tour) return; // HTML rendu et échappé par le serveur ; une réponse en retard n'écrase pas la suivante
+    vu.querySelectorAll("img").forEach(i => la[i.getAttribute("src")] = i); const M = []; // les photos déjà là ne se rechargent pas : une marque tient leur place, puis elles y reviennent
+    t.content.querySelectorAll("img").forEach(i => { const s = i.getAttribute("src"), v = la[s]; if (!v) return; delete la[s]; v.alt = i.alt; const m = document.createElement("i"); i.replaceWith(m); M.push([m, v]); });
+    vu.replaceChildren(t.content); M.forEach(([m, v]) => m.replaceWith(v));
+  };
+  const disposer = () => { const c = cote(); ed.classList.toggle("cote", c); vu.hidden = !c; z.hidden = false; voir.textContent = c ? "Masquer l’aperçu" : "Aperçu"; if (c) rendre(); };
+  const garder = () => { if (!vu.hidden) { clearTimeout(attente); attente = setTimeout(rendre, 400); } return z.value === depart ? localStorage.removeItem(cle) : localStorage.setItem(cle, JSON.stringify({ base, t: z.value })); };
+  z.addEventListener("scroll", () => { if (cote()) vu.scrollTop = z.scrollTop / Math.max(1, z.scrollHeight - z.clientHeight) * (vu.scrollHeight - vu.clientHeight); });
+  grand.addEventListener("change", disposer); disposer();
   const mettre = (avant, apres = "") => { // execCommand : la seule insertion qui garde l'annulation du navigateur
     const s = z.value.slice(z.selectionStart, z.selectionEnd); z.focus();
     if (!document.execCommand("insertText", false, avant + s + apres)) z.setRangeText(avant + s + apres, z.selectionStart, z.selectionEnd, "end");
@@ -66,10 +78,11 @@ if (ed) {
     if (d.entoure) mettre(d.entoure, d.entoure);
     if ("tableau" in d) bloc(`${titre()}\n\n| Colonne 1 | Colonne 2 |\n|---|---|\n| a | b |`);
     if (d.debut) { const i = z.value.lastIndexOf("\n", z.selectionStart - 1) + 1; z.setSelectionRange(i, i); mettre(d.debut); }
-    if ("reprendre" in d) { z.value = b.t; ed.base.value = b.base; avis.hidden = true; }
+    if ("reprendre" in d) { z.value = b.t; ed.base.value = b.base; avis.hidden = true; if (!vu.hidden) rendre(); }
     if ("jeter" in d) { localStorage.removeItem(cle); avis.hidden = true; }
     if ("voir" in d) {
-      if (vu.hidden) vu.innerHTML = await (await fetch(ed.dataset.apercu, { method: "POST", body: new URLSearchParams({ texte: z.value, partie: ed.dataset.partie }) })).text(); // HTML rendu et échappé par le serveur
+      if (grand.matches) { localStorage.setItem("cote", cote() ? "non" : "oui"); return disposer(); }
+      if (vu.hidden) await rendre();
       vu.hidden = !vu.hidden; z.hidden = !vu.hidden; e.target.textContent = vu.hidden ? "Aperçu" : "Écrire";
     }
   });
