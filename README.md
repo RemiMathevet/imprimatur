@@ -90,6 +90,8 @@ Le client a été essayé avec llama.cpp ; les services extérieurs, d'après le
 ## Ce qui sort de la machine
 
 Les DOI, vers Crossref et doi.org, et vers Europe PMC si l'on fait lire les articles (les articles libres sont alors demandés au NCBI) ; les phrases du manuscrit ne sortent pas. Les demandes à l'API Zotero, si une bibliothèque est reliée. Les mails, si un script d'envoi est donné. La lecture des adresses de données déclarées par l'administrateur, et les envois au service. Rien d'autre.
+Et, seulement si un administrateur branche un modèle d'IA extérieur : les consignes qu'on lui fait lire, et les phrases qui citent un article, avec l'accord de la personne qui écrit (voir [IA](#ia)).
+
 Pas de données de patient ici : ni dans le texte, ni sur les images.
 
 ## Limites
