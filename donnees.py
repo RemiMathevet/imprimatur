@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 TABLEAUX = ("csv", "tsv", "xlsx", "json")
+IMAGES = ("png", "jpg", "jpeg"); VUES = IMAGES + ("tif", "tiff", "dcm", "svs", "ndpi", "mrxs")      # ce qui se dépose, ce qu'Ocularium sait ouvrir
 LU_MAX, EMPREINTE_MAX, FICHIERS_MAX, LIGNES_MAX = 40 << 20, 1 << 30, 100_000, 1_000_000      # au-delà de 1 Go, seules la taille et la date font foi
 COLONNES = re.compile(r"(nom|noms|prenoms?|(nom|prenom|name) (de |du |d |of )?(la |the )?(patiente?|mere|pere|naissance|famille|usage|usuel|jeune fille|enfant)|patient name|(first|last|sur|full|family|given|maiden) ?names?|identite|"
                       r"(date (de )?)?naissance|ne ?e? le|ddn|dob|date of birth|birth ?dates?|ipp|nip|nda|iep|nir|insee?|(numero|num|no|n) (de |d )?(securite sociale|secu|dossier|sejour|examen|cas|cr|compte rendu|prelevement)|securite sociale|"
@@ -68,6 +69,15 @@ def sain(octets, nom):
     T = lire(octets, nom)
     if N := nominatives(T): raise Refus(f"Colonnes nominatives : {', '.join(N[:6])}. Retire-les, ou déclare ces données « nominatives » : seul leur chemin sera noté.")
     return T
+
+
+def image(octets):
+    """Une image déposée s'ouvre vraiment ; ce qu'elle montre, seule la personne peut le vérifier."""
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(octets)) as im: genre = im.format; im.verify()
+    except Exception: genre = None
+    if genre not in ("PNG", "JPEG"): raise Refus("Image illisible : il faut un PNG ou un JPEG.")
 
 
 def permis(chemin, dossiers):

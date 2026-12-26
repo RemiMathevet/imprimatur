@@ -23,11 +23,17 @@ L'administrateur règle les destinations dans le menu : un dossier du serveur (u
 
 Une fiche par jeu : brut ou traité, d'où il vient, taille, empreinte SHA-256, licence, jeu dont il est tiré, script. Quatre origines :
 
-- **fichier déposé** (CSV, TSV, Excel, JSON) : copie figée, affichée, téléchargeable ;
+- **fichier déposé** (CSV, TSV, Excel, JSON, PNG, JPEG) : copie figée, téléchargeable, tableaux affichés ;
 - **chemin sur le serveur** ou **adresse web, IP** : ouverts seulement si l'administrateur a déclaré le dossier ou l'adresse, sinon notés sans être ouverts. « Vérifier » dit si le fichier a changé ;
 - **nominatives** : seul le chemin sur la machine locale est noté, visible de l'auteur. Le fichier n'est jamais ouvert et le chemin ne sort dans aucun export.
 
 Un petit jeu devient un tableau du manuscrit ; si les données changent, le tableau est signalé et se refait d'un geste. L'export en archive porte un manifeste, et la page propose un brouillon de « Data availability ». Un fichier dont une colonne ressemble à un nom, une date de naissance, un numéro de dossier ou d'examen est refusé : c'est un garde-fou, pas une garantie.
+
+## Lames, photos, radios
+
+Relié à Ocularium, une visionneuse à part (pas encore publiée), Imprimatur lui sert de porte et de source : une seule connexion pour les deux, et « Voir dans Ocularium » sur chaque jeu qui contient des images. Rien n'est copié : la visionneuse demande à chaque page ce que le compte a le droit de voir. Une région qu'on y choisit revient en figure du manuscrit, avec ses µm par pixel et un lien vers sa place sur la lame. Les données nominatives ne lui sont jamais transmises.
+
+`--ocularium https://ocularium.exemple` crée la clé partagée, `liaison.key`, à côté de la base. Les deux services tournent sur la même machine.
 
 ## Comptes
 

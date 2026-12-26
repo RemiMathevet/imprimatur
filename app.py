@@ -10,11 +10,12 @@ Un projet « demo » laisse un compte admin jouer chaque rôle. Aucune donnée p
     python app.py [--auth-db auth.db] [--db imprimatur.db] [--port 5103] [--mail-script notify.py --mail-a moi@exemple.fr] [--magos http://127.0.0.1:8200 --modele nom]
     python app.py --semer            # (re)crée la thèse fictive
 """
-import argparse, base64, difflib, hashlib, html, io, json, math, os, re, secrets, shutil, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
+import argparse, base64, difflib, hashlib, hmac, html, io, json, math, os, re, secrets, shutil, sqlite3, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from flask import Flask, Response, abort, g, redirect, render_template, request, send_file
+from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, send_file, session
+from itsdangerous import BadData, URLSafeTimedSerializer
 from markdown_it import MarkdownIt
 from markupsafe import Markup, escape
 from PIL import Image
@@ -22,7 +23,7 @@ from PIL import Image
 import document, donnees, ia, importer, planche, porte, sigles
 
 app = Flask(__name__)
-app.config.update(MAX_CONTENT_LENGTH=40 << 20, DB=str(Path(__file__).with_name("imprimatur.db")), AUTH_DB=None, HOTE="", MAIL_SCRIPT=None, MAIL_A=None, MAGOS=None, MODELE=None, RACINES=[], RACINES_DONNEES=[], VISITES=None, PRIVE=None, PIXELS=80_000_000)
+app.config.update(MAX_CONTENT_LENGTH=40 << 20, OCULARIUM="", LIAISON="", DB=str(Path(__file__).with_name("imprimatur.db")), AUTH_DB=None, HOTE="", MAIL_SCRIPT=None, MAIL_A=None, MAGOS=None, MODELE=None, RACINES=[], RACINES_DONNEES=[], VISITES=None, PRIVE=None, PIXELS=80_000_000)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projets(id INTEGER PRIMARY KEY, titre TEXT NOT NULL, type TEXT, des TEXT, phase2_debut TEXT, limite TEXT NOT NULL, visee TEXT NOT NULL, demo INTEGER DEFAULT 0, forme TEXT NOT NULL DEFAULT '{}', pieces TEXT NOT NULL DEFAULT '{}', permis TEXT, zotero TEXT);
@@ -47,7 +48,7 @@ CREATE TABLE IF NOT EXISTS comptes(id INTEGER PRIMARY KEY, cle TEXT NOT NULL UNI
 CREATE TABLE IF NOT EXISTS guides(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT, texte TEXT, quand TEXT, etat TEXT, modele TEXT, ecartees INTEGER);
 CREATE TABLE IF NOT EXISTS regles(id INTEGER PRIMARY KEY, guide INTEGER NOT NULL REFERENCES guides, genre TEXT, champ TEXT, valeur TEXT, libelle TEXT, jours INTEGER, citation TEXT, etat TEXT NOT NULL DEFAULT 'proposée');
 """
-VERSION, AJOUTS = 4, ["destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
+VERSION, AJOUTS = 5, ["images ADD source TEXT", "destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
                       "images ADD um_px REAL", "membres ADD lecture INTEGER DEFAULT 0", "images ADD recette TEXT"]
 AVIS = {"valide": "validé", "reprendre": "à reprendre", "avis": "simple avis"}
 # ponytail: jours restants supposés par état, parties faites l'une après l'autre ; à remplacer par l'estimation de l'interne si l'alerte sonne trop ou trop peu
@@ -145,15 +146,17 @@ def installer():
     """Pages de connexion ; à appeler une fois la configuration connue."""
     aide = '<p class="doux">Démonstration publique : identifiant <b>soffoet</b>, mot de passe <b>soffoet</b>, pas de code.</p>' if app.config["VISITES"] else ""
     app.config["PORTE"] = porte.Porte(app, chercher, "Imprimatur", Path(app.config["DB"]).with_name("secret.key") if not app.config["VISITES"] else Path(app.config["VISITES"]).with_name("secret.key"), app.config["HOTE"], aide=aide, secours=secours)
+    if app.config["OCULARIUM"]: app.config["PORTE"].apres = app.config["OCULARIUM"] + "/sortie"      # se déconnecter ferme les deux
 
 
 @app.before_request
 def _auth():
-    if request.method == "POST":                # une requête venue du site, sinon rien
+    liaison_ = request.endpoint in ("liaison", "regler_figures") and "X-Liaison" in request.headers      # Ocularium, au nom d'un compte
+    if request.method == "POST" and not liaison_:                # une requête venue du site, sinon rien
         src = urllib.parse.urlparse(request.headers.get("Origin") or request.headers.get("Referer") or "").netloc
         if src not in {request.host, app.config["HOTE"]}: abort(403)
-    if request.endpoint in ("connexion", "deconnexion", "static", "invitation"): return
-    c = app.config["PORTE"].qui()
+    if request.endpoint in ("connexion", "deconnexion", "static", "invitation", "sortie"): return
+    c = par_liaison() if liaison_ else app.config["PORTE"].qui()
     if not c: return app.config["PORTE"].refuser()
     g.compte, g.admin, g.lecture, g.qui = c["cle"], bool(c["admin"]), bool(c["lecture"]), c["nom"]
     if g.lecture and request.method == "POST": abort(403)
@@ -175,7 +178,7 @@ def ouvrir_visite():
 @app.after_request
 def _entetes(r):
     r.headers["Cache-Control"] = "private, no-store"
-    r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; form-action 'self'"
+    r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; form-action 'self' " + app.config["OCULARIUM"]      # la connexion peut mener à Ocularium
     r.headers["X-Content-Type-Options"] = "nosniff"; r.headers["Referrer-Policy"] = "same-origin"      # un lien d'activation ne fuit pas
     if g.get("nouvelle"): r.set_cookie("visite", g.nouvelle, samesite="Lax", httponly=True, secure=request.host == app.config["HOTE"])
     return r
@@ -583,7 +586,7 @@ def il_y_a(s):
     return "aujourd'hui" if n <= 0 else "hier" if n == 1 else f"il y a {n} jours"
 
 
-app.jinja_env.globals.update(jouable=jouable, VISITES=lambda: bool(app.config["VISITES"]), ROLES_=ROLES, APPELS=APPELS, nom=nom, AVIS=AVIS, jj=jj, g=g, PAGINATIONS=PAGINATIONS)
+app.jinja_env.globals.update(OCULARIUM=lambda: app.config["OCULARIUM"], jouable=jouable, VISITES=lambda: bool(app.config["VISITES"]), ROLES_=ROLES, APPELS=APPELS, nom=nom, AVIS=AVIS, jj=jj, g=g, PAGINATIONS=PAGINATIONS)
 
 
 def page(gabarit, onglet="manuscrit", code=200, **k): return render_template(gabarit, p=g.p, onglet=onglet, m=g.m, **k), code
@@ -843,7 +846,7 @@ def figures_de(pid):
 @app.route("/p/<int:pid>/figures")
 def voir_figures(pid):
     projet(pid); F = figures_de(pid); num = numeros(pid); prises = {f["cle"][4:] for f in F if f["fig"]}
-    for f in F: f["html"] = rendre(f"![{f['legende']}]({f['cle']})" if f["fig"] else f"Table: {f['legende']} {{#{f['cle']}}}", num)
+    for f in F: f["source"] = (images(pid).get(f["cle"][4:]) or {}).get("source") if f["fig"] else None; f["html"] = rendre(f"![{f['legende']}]({f['cle']})" if f["fig"] else f"Table: {f['legende']} {{#{f['cle']}}}", num)
     planches = [i | {"sources": json.loads(i["recette"])["images"]} for i in images(pid).values() if i["recette"]]
     return page("figures.html", "figures", F=F, planches=planches, libres=[i for c, i in sorted(images(pid).items()) if c not in prises], souci=request.args.get("souci"), ajoutee=request.args.get("ajoutee"))
 
@@ -857,12 +860,12 @@ def regler_figures(pid):
         ecrire("DELETE FROM images WHERE id=?", i["id"])
         if not un("SELECT 1 FROM images WHERE fichier=?", i["fichier"]): (dossier_images() / i["fichier"]).unlink(missing_ok=True)
         return redirect(ici)
-    f = request.files.get("image"); cle = ajouter_image(pid, f.read() if f else b"", champ("cle") or Path(f.filename or "").stem if f else "", nombre(champ("um")))
+    f = request.files.get("image"); cle = ajouter_image(pid, f.read() if f else b"", champ("cle") or Path(f.filename or "").stem if f else "", nombre(champ("um")), source=s if (s := champ("source")) and SOURCE.fullmatch(s) else None)
     if not cle: return redirect(ici + "?souci=image")
     return redirect(ici + "?ajoutee=" + cle)
 
 
-def ajouter_image(pid, octets, nomf, um=None, recette=None):
+def ajouter_image(pid, octets, nomf, um=None, recette=None, source=None):
     """Clé de l'image rangée, ou None si ce n'est ni un PNG ni un JPEG. Le fichier d'origine n'est ni réduit ni recompressé."""
     try:
         with Image.open(io.BytesIO(octets)) as im: genre, (l, h) = im.format, im.size; im.verify()
@@ -872,7 +875,7 @@ def ajouter_image(pid, octets, nomf, um=None, recette=None):
     fichier = f"{hashlib.sha256(octets).hexdigest()[:24]}.{ext}"; dossier_images().mkdir(exist_ok=True); (dossier_images() / fichier).write_bytes(octets)
     debut = re.sub(r"[^\w-]+", "-", simple(nomf).replace(" ", "-")).strip("-")[:40] or "image"; cle, n = debut, 1; prises = {r["cle"] for r in q("SELECT cle FROM images WHERE projet=?", pid)}
     while cle in prises: n += 1; cle = f"{debut}-{n}"
-    ecrire("INSERT INTO images(projet,cle,fichier,largeur,hauteur,quand,um_px,recette) VALUES(?,?,?,?,?,?,?,?)", pid, cle, fichier, l, h, maintenant(), um, recette); g.pop("images", None)
+    ecrire("INSERT INTO images(projet,cle,fichier,largeur,hauteur,quand,um_px,recette,source) VALUES(?,?,?,?,?,?,?,?,?)", pid, cle, fichier, l, h, maintenant(), um, recette, source); g.pop("images", None)
     return cle
 
 
@@ -931,8 +934,8 @@ def releve(origine, lieu):
 
 
 def deposer(octets, nomf):
-    if donnees.ext(nomf) not in donnees.TABLEAUX: raise donnees.Refus("Ici, seulement un CSV, un TSV, un Excel (.xlsx) ou un JSON. Pour le reste, donne un chemin ou une adresse.")
-    donnees.sain(octets, nomf); dossier_donnees().mkdir(exist_ok=True, mode=0o700)
+    if donnees.ext(nomf) not in donnees.TABLEAUX + donnees.IMAGES: raise donnees.Refus("Ici, seulement un CSV, un TSV, un Excel (.xlsx), un JSON, un PNG ou un JPEG. Pour le reste, donne un chemin ou une adresse.")
+    donnees.image(octets) if donnees.ext(nomf) in donnees.IMAGES else donnees.sain(octets, nomf); dossier_donnees().mkdir(exist_ok=True, mode=0o700)
     if app.config["VISITES"] and sum(f.stat().st_size for D in (dossier_donnees(), dossier_images()) if D.is_dir() for f in D.glob("*")) + len(octets) > 40 << 20: raise donnees.Refus("40 Mo au plus par visite.")
     s = hashlib.sha256(octets).hexdigest(); copie = f"{s[:24]}.{donnees.ext(nomf)}"; (dossier_donnees() / copie).write_bytes(octets); os.chmod(dossier_donnees() / copie, 0o600)
     return dict(copie=copie, taille=len(octets), sha=s, etat="copie figée")
@@ -962,7 +965,7 @@ def page_donnees(pid):
         except donnees.Refus as e: souci = str(e)
     D = q("SELECT * FROM donnees WHERE projet=? ORDER BY id", pid); noms = {d["id"]: d["nom"] for d in D}
     for d in D: d["parent"] = noms.get(d["issu"])
-    return page("donnees.html", "donnees", D=D, ORIGINES=ORIGINES, souci=souci, F=request.form, dispo=disponibilite(D, p["langue"]), code=400 if souci else 200)
+    return page("donnees.html", "donnees", D=D, visible=visible, ORIGINES=ORIGINES, souci=souci, F=request.form, dispo=disponibilite(D, p["langue"]), code=400 if souci else 200)
 
 
 @app.route("/p/<int:pid>/donnees/<int:did>", methods=["GET", "POST"])
@@ -1004,13 +1007,62 @@ def page_donnee(pid, did):
     except sqlite3.IntegrityError: souci = "La partie vient d'être enregistrée ailleurs. Recommence."
     bouge = None
     if d["origine"] == "chemin" and d["etat"] != "changé" and d["taille"] is not None and (c := donnees.permis(d["lieu"], lectures("dossier"))): bouge = "introuvable" if not c.exists() else "changé" if c.is_file() and donnees.mesurer(c, False)[:2] != (d["taille"], d["modifie"]) else None
-    return page("donnee.html", "donnees", d=d, T=T or {}, souci=souci, bouge=bouge, ORIGINES=ORIGINES, tires=[t for t in tirages(pid) if t["donnee"] == did], P=parties(pid), issu=d["issu"] and la_donnee(pid, d["issu"]), LIGNES_TABLEAU=LIGNES_TABLEAU, code=400 if souci and request.method == "POST" else 200)
+    return page("donnee.html", "donnees", d=d, visible=visible, T=T or {}, souci=souci, bouge=bouge, ORIGINES=ORIGINES, tires=[t for t in tirages(pid) if t["donnee"] == did], P=parties(pid), issu=d["issu"] and la_donnee(pid, d["issu"]), LIGNES_TABLEAU=LIGNES_TABLEAU, code=400 if souci and request.method == "POST" else 200)
 
 
 @app.route("/p/<int:pid>/donnees/<int:did>/fichier")
 def fichier_donnee(pid, did):
     projet(pid, "interne", "directeur", "relecteur"); d = la_donnee(pid, did); d["copie"] or abort(404)
     return send_file(dossier_donnees() / d["copie"], download_name=d["lieu"], as_attachment=True, mimetype="application/octet-stream")
+
+
+# --- Ocularium : la visionneuse n'a ni comptes ni copie des données, elle les demande ici
+SOURCE = re.compile(r"/voir/[0-9a-f]{20}\?[\w=.&-]{1,200}")
+
+
+def signe(sel): return URLSafeTimedSerializer(app.config["LIAISON"] or abort(404), salt=sel)
+
+
+def par_liaison():
+    """Compte au nom duquel Ocularium demande : clé partagée sur ce serveur, jamais par le tunnel, et jeton de session encore bon."""
+    egal = lambda a, b: hmac.compare_digest(a.encode(), b.encode()); L = request.headers
+    if not app.config["LIAISON"] or "CF-Connecting-IP" in L or not egal(L["X-Liaison"], app.config["LIAISON"]): return None
+    c = chercher(urllib.parse.unquote(L.get("X-Compte", ""))); return c if c and egal(L.get("X-Jeton", ""), app.config["PORTE"].jeton(c)) else None
+
+
+@app.route("/passe")
+def passe():
+    """Une seule connexion : un billet signé, bon une minute et pour ce navigateur seul. L'adresse de retour ne vient jamais de la requête."""
+    etat = request.args.get("etat", ""); c = app.config["PORTE"].qui()
+    if not re.fullmatch(r"[0-9a-f]{32}", etat): abort(404)
+    return redirect(app.config["OCULARIUM"] + "/entrer?billet=" + signe("passe").dumps({"c": c["cle"], "j": app.config["PORTE"].jeton(c), "etat": etat}))
+
+
+@app.route("/sortie")
+def sortie():
+    """Déconnexion demandée dans Ocularium."""
+    try: c = signe("sortie").loads(request.args.get("billet", ""), max_age=60)
+    except BadData: abort(404)
+    if session.get("c") == c: session.clear()
+    return redirect("/connexion")
+
+
+def visible(d):
+    """Chemin réel d'un jeu qu'Ocularium peut montrer, ou None. Jamais des données nominatives, ni un dossier non déclaré."""
+    if d["origine"] == "fichier": return dossier_donnees().resolve() / d["copie"] if donnees.ext(d["copie"]) in donnees.IMAGES else None
+    c = donnees.permis(d["lieu"], lectures("dossier")) if d["origine"] == "chemin" else None
+    return c if c and (c.is_dir() or c.is_file() and donnees.ext(c.name) in donnees.VUES) else None
+
+
+@app.route("/liaison")
+def liaison():
+    """Ce que le compte peut voir et où il peut envoyer une figure. Mêmes règles que les pages : la lecture seule n'ouvre pas les données."""
+    if "X-Liaison" not in request.headers: abort(404)
+    P = []
+    for p in mes_projets():
+        projet(p["id"]); D = [] if g.m["role"] == "lecteur" else q("SELECT * FROM donnees WHERE projet=? ORDER BY id", p["id"])
+        P.append(dict(id=p["id"], titre=p["titre"], peut=g.m["role"] == "interne" and not p["archive"], donnees=[dict(id=d["id"], nom=d["nom"], chemin=str(c)) for d in D if (c := visible(d))]))
+    return jsonify(nom=g.qui, lecture=g.lecture, projets=P)
 
 
 def nombre(s):
@@ -1452,12 +1504,12 @@ def remettre(pid):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=app.config["DB"]); ap.add_argument("--auth-db", help="hub facultatif : ses administrateurs entrent avec leur mot de passe et leur TOTP"); ap.add_argument("--admin", metavar="NOM", help="crée un compte administrateur et affiche son lien d'activation"); ap.add_argument("--port", type=int, default=5103); ap.add_argument("--hote", default="")
-    ap.add_argument("--mail-script"); ap.add_argument("--mail-a"); ap.add_argument("--magos"); ap.add_argument("--modele", default="Qwen4-35B-direct"); ap.add_argument("--ecoute", default="127.0.0.1"); ap.add_argument("--racine-export", action="append", default=[], help="dossier où l'envoi au service a le droit d'écrire"); ap.add_argument("--racine-donnees", action="append", default=[], help="dossier où l'onglet Données a le droit de lire"); ap.add_argument("--demo", action="store_true", help="démonstration publique : une copie par visiteur, rien ne sort"); ap.add_argument("--demo-prive", metavar="DOSSIER", help="préparé par demo/presenter.py : un second compte de démonstration, pour montrer un vrai manuscrit"); ap.add_argument("--semer", action="store_true")
+    ap.add_argument("--mail-script"); ap.add_argument("--mail-a"); ap.add_argument("--magos"); ap.add_argument("--modele", default="Qwen4-35B-direct"); ap.add_argument("--ecoute", default="127.0.0.1"); ap.add_argument("--ocularium", default="", help="adresse publique de la visionneuse Ocularium ; la clé partagée se crée dans liaison.key, à côté de la base"); ap.add_argument("--racine-export", action="append", default=[], help="dossier où l'envoi au service a le droit d'écrire"); ap.add_argument("--racine-donnees", action="append", default=[], help="dossier où l'onglet Données a le droit de lire"); ap.add_argument("--demo", action="store_true", help="démonstration publique : une copie par visiteur, rien ne sort"); ap.add_argument("--demo-prive", metavar="DOSSIER", help="préparé par demo/presenter.py : un second compte de démonstration, pour montrer un vrai manuscrit"); ap.add_argument("--semer", action="store_true")
     a = ap.parse_args()
     if a.semer:
         import maquette
         maquette.semer(ouvrir(a.db)); sys.exit("Thèse fictive créée dans " + a.db)
-    app.config.update(DB=a.db, AUTH_DB=a.auth_db, HOTE=a.hote, MAIL_SCRIPT=a.mail_script, MAIL_A=a.mail_a, MAGOS=a.magos, MODELE=a.modele, RACINES=a.racine_export, RACINES_DONNEES=a.racine_donnees)
+    app.config.update(DB=a.db, AUTH_DB=a.auth_db, HOTE=a.hote, MAIL_SCRIPT=a.mail_script, MAIL_A=a.mail_a, MAGOS=a.magos, MODELE=a.modele, RACINES=a.racine_export, RACINES_DONNEES=a.racine_donnees, OCULARIUM=a.ocularium.rstrip("/"), LIAISON=porte.cle_de(Path(a.db).with_name("liaison.key")) if a.ocularium else "")
     if a.admin:
         with ouvrir(a.db) as c: sys.exit("À ouvrir dans les sept jours : " + (f"http://127.0.0.1:{a.port}" if not a.hote else "") + inviter(c, nouveau_compte(c, a.admin, admin=True)))
     with ouvrir(a.db) as c:                     # une lecture interrompue par un redémarrage ne reste pas « en cours »

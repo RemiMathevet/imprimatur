@@ -4,6 +4,7 @@ figures/
 publis.json
 demo-prive/
 secret.key
+liaison.key
 donnees/
 sauvegardes/
 __pycache__/

@@ -50,17 +50,24 @@ PAGE = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name=
 <label>Code à 6 chiffres<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="16"><span class="doux">Celui de ton application. Vide si cet appareil est déjà reconnu{codes}.</span></label><button>Entrer</button></form></body></html>"""
 
 
+def cle_de(fichier):
+    """Clé secrète d'un fichier, créée au premier lancement, lisible du service seul."""
+    f = Path(fichier)
+    if not f.exists():
+        with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as s: s.write(secrets.token_hex(32))
+    return f.read_text()
+
+
 class Porte:
     def __init__(self, app, chercher, nom, secret, hote="", libelle="Mail ou identifiant", aide="", secours=None):
         """hote : nom public, ou plusieurs séparés par une espace (cookies « Secure » quand on y passe). secours(cle, code) consomme un code de secours et dit s'il était bon."""
         self.chercher, self.nom, self.hotes, self.libelle, self.aide, self.secours = chercher, nom, hote.split(), libelle, aide, secours
-        self.echecs, self.pas, self.verrou = {}, {}, threading.Lock(); f = Path(secret)
-        if not f.exists():
-            with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as s: s.write(secrets.token_hex(32))
-        app.secret_key = f.read_text(); self.signe = URLSafeTimedSerializer(app.secret_key, salt="appareil"); porte = self
+        self.echecs, self.pas, self.verrou, self.apres = {}, {}, threading.Lock(), "/connexion"      # apres : où mène la déconnexion
+        app.secret_key = cle_de(secret); self.signe = URLSafeTimedSerializer(app.secret_key, salt="appareil"); porte = self
 
         class Cookies(SecureCookieSessionInterface):
             def get_cookie_secure(self, app): return porte.sur()
+            def should_set_cookie(self, app, s): return s.modified or super().should_set_cookie(app, s) and "text/html" in request.headers.get("Accept", "")      # une image encore en route ne rouvre pas une session fermée
         app.session_interface = Cookies(); app.config.update(PERMANENT_SESSION_LIFETIME=SESSION, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_HTTPONLY=True)
         app.add_url_rule("/connexion", "connexion", self.connexion, methods=["GET", "POST"]); app.add_url_rule("/deconnexion", "deconnexion", self.deconnexion, methods=["POST"]); app.after_request(self.prive)
 
@@ -127,7 +134,7 @@ class Porte:
         if not hasattr(self, "_leurre"): self._leurre = {"mdp": hacher(secrets.token_hex(8))}
         return self._leurre
 
-    def deconnexion(self): session.clear(); return redirect("/connexion", 303)
+    def deconnexion(self): session.clear(); return redirect(self.apres, 303)
 
 
 def hub(base, roles=None):
