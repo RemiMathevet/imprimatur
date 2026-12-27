@@ -1,5 +1,5 @@
 """Planche : plusieurs images en panneaux A, B, C, avec barres d'échelle. Aucune image n'est réduite : chaque rangée prend la hauteur de la plus haute."""
-import io, math
+import functools, io, math, threading
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -22,6 +22,25 @@ def cartouche(d, x, y, texte, h, barre=0):
     if barre: g = x + (l - barre) // 2; d.rectangle((g, y + t - m - ep, g + barre - 1, y + t - m - 1), fill="black")
 
 
+def aplatir(im):
+    """En RVB sur fond blanc, quel que soit le mode du fichier. Le 16 bits d'un microscope se ramène à 8 : Pillow, lui, le tronquerait en blanc."""
+    if im.mode.startswith("I"): im = im.point(lambda v: v / 256).convert("L")
+    if im.mode == "RGB": return im
+    im = im.convert("RGBA"); return Image.alpha_composite(Image.new("RGBA", im.size, "white"), im).convert("RGB")
+
+
+VERROU = threading.Lock()      # une image de 80 millions de pixels à la fois en mémoire
+
+
+@functools.lru_cache(maxsize=500)
+def vignette(fichier, _etat, cote=480):
+    """JPEG réduit, gardé en mémoire : une grande région de lame met une seconde à se décoder."""
+    with VERROU, Image.open(fichier, formats=("PNG", "JPEG")) as im:
+        im.draft("RGB", (cote, cote)); im = ImageOps.exif_transpose(im)
+        if im.mode not in ("RGB", "RGBA", "L", "LA"): im = aplatir(im)
+        im.thumbnail((cote, cote), Image.LANCZOS); s = io.BytesIO(); aplatir(im).save(s, "JPEG", quality=85); return s.getvalue()
+
+
 def composer(I, colonnes=2, lettres="A", barre=None, pixels_max=80_000_000):
     """I = [(octets, µm par pixel ou None)] dans l'ordre. barre = longueur en µm. Rend (PNG, largeur, hauteur)."""
     T = []
@@ -39,8 +58,7 @@ def composer(I, colonnes=2, lettres="A", barre=None, pixels_max=80_000_000):
         x = 0.
         for i in r:
             with Image.open(io.BytesIO(I[i][0])) as im:
-                im = ImageOps.exif_transpose(im); w = T[i][0] * h / T[i][1]
-                if im.mode != "RGB": im = im.convert("RGBA"); fond = Image.new("RGBA", im.size, "white"); im = Image.alpha_composite(fond, im).convert("RGB")
+                im = aplatir(ImageOps.exif_transpose(im)); w = T[i][0] * h / T[i][1]
                 a, b, c, e = round(x), round(y), min(W, round(x + w)), min(HT, round(y + h)); out.paste(im if im.size == (c - a, e - b) else im.resize((c - a, e - b), Image.LANCZOS), (a, b))
             if lettres: cartouche(d, a, b, chr(ord(lettres) + i), corps)
             if barre and I[i][1] and (n := round(barre / I[i][1] * h / T[i][1])) < (c - a) * .8:

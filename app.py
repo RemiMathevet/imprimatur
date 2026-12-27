@@ -1220,7 +1220,7 @@ def voir_figures(pid):
     for f in F: f["html"] = rendre(f"![{f['legende']}]({f['cle']})" if f["fig"] else f"Table: {f['legende']} {{#{f['cle']}}}\n\n{f['tableau']}", num)
     nus = [dict(html=rendre(b, num), bloc=i, titre=x["titre"], partie=x["id"]) for x in parties(pid) for B in [blocs(x["texte"])] for i, b in enumerate(B) if est_tableau(b) and not (i and (o := objet(B[i - 1])) and o[0][0] == "t")]
     planches = [i | {"sources": s, "vieille": any(c in I and I[c]["quand"] > i["quand"] for c in s)} for i in I.values() if i["recette"] for s in [json.loads(i["recette"])["images"]]]
-    return page("figures.html", "figures", F=F, nus=nus, planches=planches, anciens=anciens, libres=[i for c, i in sorted(I.items()) if c not in prises], souci=request.args.get("souci"), ajoutee=request.args.get("ajoutee"), remplacee="remplacee" in request.args)
+    return page("figures.html", "figures", F=F, nus=nus, planches=planches, anciens=anciens, libres=[i for c, i in sorted(I.items()) if c not in prises], souci=request.args.get("souci"), ajoutee=request.args.get("ajoutee"), recente=I.get(request.args.get("ajoutee")), remplacee="remplacee" in request.args)
 
 
 @app.post("/p/<int:pid>/figures")
@@ -1599,8 +1599,12 @@ def page_sigles(pid):
 def servir_figure(pid, cle):
     projet(pid, *(["interne", "directeur", "relecteur"] if "ancien" in request.args else [])); i = images(pid).get(cle) or abort(404)
     if "ancien" in request.args: i = json.loads(ancien("images", i["id"], request.args.get("ancien", 0, int))["fiche"])
-    if not (dossier_images() / i["fichier"]).is_file(): abort(404)
-    return send_file(dossier_images().resolve() / i["fichier"], mimetype="image/" + i["fichier"].rsplit(".")[-1])
+    if not (f := dossier_images().resolve() / i["fichier"]).is_file(): abort(404)
+    if "vignette" in request.args:
+        if i["largeur"] * i["hauteur"] > app.config["PIXELS"]: abort(404)
+        try: return Response(planche.vignette(str(f), f.stat().st_mtime_ns), mimetype="image/jpeg")
+        except (OSError, ValueError, SyntaxError): abort(404)
+    return send_file(f, mimetype="image/" + i["fichier"].rsplit(".")[-1])
 
 
 # --- export
