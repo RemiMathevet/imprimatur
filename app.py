@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS taches(id INTEGER PRIMARY KEY, projet INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS destinations(id INTEGER PRIMARY KEY, nom TEXT NOT NULL, genre TEXT NOT NULL CHECK(genre IN('dossier','adresse')), cible TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS envois(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, vers TEXT, fichier TEXT, par TEXT, quand TEXT, etat TEXT);
 CREATE TABLE IF NOT EXISTS donnees(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT NOT NULL, nature TEXT NOT NULL CHECK(nature IN('brute','traitée')), origine TEXT NOT NULL CHECK(origine IN('fichier','chemin','adresse','nominatif')), lieu TEXT NOT NULL, copie TEXT, taille INTEGER, modifie TEXT, sha TEXT, nombre INTEGER, licence TEXT, issu INTEGER REFERENCES donnees, script TEXT, quand TEXT NOT NULL, vu TEXT, etat TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS anciens(id INTEGER PRIMARY KEY, genre TEXT NOT NULL CHECK(genre IN('donnees','images')), objet INTEGER NOT NULL, fichier TEXT NOT NULL, fiche TEXT NOT NULL, par TEXT, quand TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS tirages(id INTEGER PRIMARY KEY, donnee INTEGER NOT NULL REFERENCES donnees, partie INTEGER NOT NULL REFERENCES parties, cle TEXT NOT NULL, feuille TEXT, colonnes TEXT NOT NULL, sha TEXT);
 CREATE TABLE IF NOT EXISTS comptes(id INTEGER PRIMARY KEY, cle TEXT NOT NULL UNIQUE, nom TEXT NOT NULL, mail TEXT UNIQUE, mdp TEXT, totp TEXT, attente TEXT, secours TEXT, admin INTEGER DEFAULT 0, lecture INTEGER DEFAULT 0, actif INTEGER DEFAULT 1, lien TEXT, lien_fin TEXT, cree TEXT, active TEXT);
 CREATE TABLE IF NOT EXISTS liens(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT NOT NULL, sha TEXT NOT NULL UNIQUE, lames INTEGER DEFAULT 0, par TEXT, quand TEXT NOT NULL, fin TEXT NOT NULL, vu TEXT);
@@ -58,7 +59,7 @@ CREATE TABLE IF NOT EXISTS analyses(id INTEGER PRIMARY KEY, projet INTEGER NOT N
 CREATE TABLE IF NOT EXISTS guides(id INTEGER PRIMARY KEY, projet INTEGER NOT NULL REFERENCES projets, nom TEXT, texte TEXT, quand TEXT, etat TEXT, modele TEXT, ecartees INTEGER);
 CREATE TABLE IF NOT EXISTS regles(id INTEGER PRIMARY KEY, guide INTEGER NOT NULL REFERENCES guides, genre TEXT, champ TEXT, valeur TEXT, libelle TEXT, jours INTEGER, citation TEXT, etat TEXT NOT NULL DEFAULT 'proposée');
 """
-VERSION, AJOUTS = 10, ["images ADD source TEXT", "destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
+VERSION, AJOUTS = 11, ["images ADD source TEXT", "destinations ADD sens TEXT NOT NULL DEFAULT 'envoi'", "projets ADD genre TEXT NOT NULL DEFAULT 'these'", "projets ADD langue TEXT NOT NULL DEFAULT 'fr'", "projets ADD auteurs TEXT", "projets ADD archive TEXT", "projets ADD source TEXT",
                       "images ADD um_px REAL", "membres ADD lecture INTEGER DEFAULT 0", "images ADD recette TEXT", "images ADD stat INTEGER", "projets ADD ia_hors TEXT"]
 AVIS = {"valide": "validé", "reprendre": "à reprendre", "avis": "simple avis"}
 # ponytail: jours restants supposés par état, parties faites l'une après l'autre ; à remplacer par l'estimation de l'interne si l'alerte sonne trop ou trop peu
@@ -1160,8 +1161,49 @@ def voir_mails(pid):
     return page("mails.html", "mails", M=q("SELECT * FROM mails WHERE projet=? ORDER BY id DESC LIMIT 50", pid))
 
 
+# --- ce qui change de fichier sans changer de fiche : une donnée déposée, une image
+CHANGE = {"donnees": ("copie", "lieu", "taille", "sha"), "images": ("fichier", "largeur", "hauteur", "um_px", "source", "recette")}      # ce qui suit le fichier ; son nom d'abord
+def dossier_de(genre): return dossier_donnees() if genre == "donnees" else dossier_images()
+def ancien(genre, objet, i): return un("SELECT * FROM anciens WHERE id=? AND genre=? AND objet=?", i, genre, objet) or abort(404)
+
+
+def jeter(genre, fichier):
+    """Efface un fichier que ni une fiche ni un historique ne citent plus."""
+    if fichier and not un(f"SELECT 1 FROM {genre} WHERE {CHANGE[genre][0]}=?", fichier) and not un("SELECT 1 FROM anciens WHERE genre=? AND fichier=?", genre, fichier): (dossier_de(genre) / fichier).unlink(missing_ok=True)
+
+
+def changer(genre, i, neuf, note):
+    """Nouveau fichier pour cette fiche ; l'ancien reste dans son historique, avec qui, quand et pourquoi. Rend le fichier à jeter une fois la base validée : en démonstration, un gros ancien ne se garde pas."""
+    K = CHANGE[genre]
+    with seul():
+        x = un(f"SELECT * FROM {genre} WHERE id=?", i); f = dossier_de(genre) / x[K[0]]; garde = x[K[0]] != neuf[K[0]] and (not app.config["VISITES"] or f.is_file() and f.stat().st_size < 1 << 20)
+        if garde: ecrire("INSERT INTO anciens(genre,objet,fichier,fiche,par,quand,note) VALUES(?,?,?,?,?,?,?)", genre, i, x[K[0]], json.dumps({k: x[k] for k in K}, ensure_ascii=False), g.m["nom"], maintenant(), note)
+        ecrire(f"UPDATE {genre} SET {', '.join(k + '=?' for k in K)}, {'vu' if genre == 'donnees' else 'quand'}=? WHERE id=?", *(neuf.get(k) for k in K), maintenant(), i); g.pop("images", None)
+    return None if garde else x[K[0]]
+
+
+def oublier(genre, x):
+    """Retire une fiche, son historique et leurs fichiers."""
+    F = {x[CHANGE[genre][0]], *(a["fichier"] for a in q("SELECT fichier FROM anciens WHERE genre=? AND objet=?", genre, x["id"]))}
+    with seul(): ecrire(f"DELETE FROM {genre} WHERE id=?", x["id"]); ecrire("DELETE FROM anciens WHERE genre=? AND objet=?", genre, x["id"])
+    for f in F: jeter(genre, f)
+
+
+def regler_ancien(genre, x):
+    """Une version précédente : la reprendre, ou l'effacer pour de bon (elle montrait un nom, un numéro)."""
+    a = ancien(genre, x["id"], request.form.get("ancien", 0, int))
+    if champ("acte") == "revenir": jeter(genre, changer(genre, x["id"], json.loads(a["fiche"]), f"retour à la version remplacée le {fr(a['quand'])}")); flash("Version reprise. Celle d'avant est dans l'historique.", "ok")
+    else: ecrire("DELETE FROM anciens WHERE id=?", a["id"]); jeter(genre, a["fichier"]); flash("Version précédente effacée.", "ok")
+
+
 # --- figures et tableaux
 def est_tableau(b): return bool(re.match(r"\s*\|.*\n\s*\|[-:| ]+\|\s*(\n|$)", b))
+
+
+def origine_de(pid, cle):
+    """Le jeu de données d'où vient ce tableau : par « En faire un tableau », ou par un calcul. None : il est tapé dans le texte."""
+    if m := re.fullmatch(r"tbl:stat-(\d{1,6})", cle): return (analyses(pid).get(int(m[1])) or {}).get("donnee")
+    return next((t["donnee"] for t in tirages(pid) if "tbl:" + t["cle"] == cle), None)
 
 
 def figures_de(pid):
@@ -1172,11 +1214,13 @@ def figures_de(pid):
 
 @app.route("/p/<int:pid>/figures")
 def voir_figures(pid):
-    projet(pid); F = figures_de(pid); num = numeros(pid); prises = {f["cle"][4:] for f in F if f["fig"]}
+    projet(pid); F = figures_de(pid); num = numeros(pid); I = images(pid); prises = {f["cle"][4:] for f in F if f["fig"]}; anciens = {}
+    for a in q("SELECT a.* FROM anciens a JOIN images i ON i.id=a.objet WHERE a.genre='images' AND i.projet=? ORDER BY a.id DESC", pid): anciens.setdefault(a["objet"], []).append(a)
+    for f in F: f["image"], f["jeu"] = I.get(f["cle"][4:]) if f["fig"] else None, None if f["fig"] else origine_de(pid, f["cle"])
     for f in F: f["html"] = rendre(f"![{f['legende']}]({f['cle']})" if f["fig"] else f"Table: {f['legende']} {{#{f['cle']}}}\n\n{f['tableau']}", num)
     nus = [dict(html=rendre(b, num), bloc=i, titre=x["titre"], partie=x["id"]) for x in parties(pid) for B in [blocs(x["texte"])] for i, b in enumerate(B) if est_tableau(b) and not (i and (o := objet(B[i - 1])) and o[0][0] == "t")]
-    planches = [i | {"sources": json.loads(i["recette"])["images"]} for i in images(pid).values() if i["recette"]]
-    return page("figures.html", "figures", F=F, nus=nus, planches=planches, libres=[i for c, i in sorted(images(pid).items()) if c not in prises], souci=request.args.get("souci"), ajoutee=request.args.get("ajoutee"))
+    planches = [i | {"sources": s, "vieille": any(c in I and I[c]["quand"] > i["quand"] for c in s)} for i in I.values() if i["recette"] for s in [json.loads(i["recette"])["images"]]]
+    return page("figures.html", "figures", F=F, nus=nus, planches=planches, anciens=anciens, libres=[i for c, i in sorted(I.items()) if c not in prises], souci=request.args.get("souci"), ajoutee=request.args.get("ajoutee"), remplacee="remplacee" in request.args)
 
 
 @app.post("/p/<int:pid>/figures")
@@ -1185,22 +1229,24 @@ def regler_figures(pid):
     if champ("acte") == "retirer":
         i = images(pid).get(champ("cle")) or abort(404)
         if un("SELECT 1 FROM versions v JOIN parties pa ON pa.id=v.partie WHERE pa.projet=? AND instr(v.texte, ?)", pid, f"(fig:{i['cle']})"): abort(409)      # une version, même ancienne, la montre encore
-        ecrire("DELETE FROM images WHERE id=?", i["id"])
-        if not un("SELECT 1 FROM images WHERE fichier=?", i["fichier"]): (dossier_images() / i["fichier"]).unlink(missing_ok=True)
-        return redirect(ici)
-    f = request.files.get("image"); cle = ajouter_image(pid, f.read() if f else b"", (champ("cle") or Path(f.filename or "").stem)[:200] if f else "", nombre(champ("um")), source=s if (s := champ("source")) and SOURCE.fullmatch(s) else None)
+        oublier("images", i); return redirect(ici)
+    if champ("acte") in ("revenir", "effacer"): regler_ancien("images", images(pid).get(champ("cle")) or abort(404)); return redirect(ici)
+    vieille = images(pid).get(champ("remplace")) if champ("remplace") else None
+    if champ("remplace") and (not vieille or vieille["stat"]): return redirect(ici + "?souci=remplace")      # retirée entre-temps, ou dessinée par un calcul : elle suit ses données
+    f = request.files.get("image"); cle = ajouter_image(pid, f.read() if f else b"", (champ("cle") or Path(f.filename or "").stem)[:200] if f else "", nombre(champ("um")), source=s if (s := champ("source")) and SOURCE.fullmatch(s) else None, remplace=vieille)
     if not cle: return redirect(ici + "?souci=image")
-    return redirect(ici + "?ajoutee=" + cle)
+    return redirect(f"{ici}?ajoutee={cle}{'&remplacee=1' if vieille else ''}")
 
 
-def ajouter_image(pid, octets, nomf, um=None, recette=None, source=None, stat=None):
-    """Clé de l'image rangée, ou None si ce n'est ni un PNG ni un JPEG. Le fichier d'origine n'est ni réduit ni recompressé."""
+def ajouter_image(pid, octets, nomf, um=None, recette=None, source=None, stat=None, remplace=None):
+    """Clé de l'image rangée, ou None si ce n'est ni un PNG ni un JPEG. Le fichier d'origine n'est ni réduit ni recompressé. remplace : l'image dont elle prend la place, partout où le texte la montre."""
     try:
         with Image.open(io.BytesIO(octets), formats=("PNG", "JPEG")) as im: genre, (l, h) = im.format, im.size; im.verify()      # ces deux décodeurs seulement : pas d'EPS, que Pillow confierait à Ghostscript
         ext = {"PNG": "png", "JPEG": "jpeg"}[genre]
     except Exception: return None
     if app.config["VISITES"] and sum(f.stat().st_size for f in dossier_images().glob("*")) + len(octets) > 40 << 20: return None
     fichier = f"{hashlib.sha256(octets).hexdigest()[:24]}.{ext}"; poser(dossier_images() / fichier, octets)
+    if remplace: jeter("images", changer("images", remplace["id"], dict(fichier=fichier, largeur=l, hauteur=h, um_px=um, source=source, recette=recette), "refaite dans Ocularium" if source else "planche refaite" if recette else "image remplacée")); return remplace["cle"]
     with seul():
         debut = re.sub(r"[^\w-]+", "-", simple(nomf).replace(" ", "-")).strip("-")[:40] or "image"; cle, n = debut, 1; prises = {r["cle"] for r in q("SELECT cle FROM images WHERE projet=?", pid)}
         while cle in prises: n += 1; cle = f"{debut}-{n}"
@@ -1241,7 +1287,9 @@ def disponibilite(D, langue):
 def octets_de(d):
     """Contenu actuel d'un jeu lisible. Les données nominatives ne passent jamais par ici."""
     if d["origine"] == "nominatif": raise donnees.Refus("Données nominatives : elles ne se lisent que sur leur machine.")
-    if d["copie"]: return (dossier_donnees() / d["copie"]).read_bytes()
+    if d["copie"]:
+        try: return (dossier_donnees() / d["copie"]).read_bytes()
+        except FileNotFoundError: raise donnees.Refus("Cette copie n'est plus sur le disque du serveur : remplace le fichier.")
     if d["origine"] == "adresse":
         if not donnees.adresse_permise(d["lieu"], lectures("adresse")): raise donnees.Refus("Adresse non déclarée par l'administrateur : notée, jamais ouverte.")
         return donnees.telecharger(d["lieu"], du_reseau(d["lieu"]))
@@ -1319,9 +1367,8 @@ def page_donnee(pid, did):
     try:
         if acte == "retirer":
             if q("SELECT 1 FROM tirages WHERE donnee=?", did) or q("SELECT 1 FROM donnees WHERE issu=?", did) or q("SELECT 1 FROM analyses WHERE donnee=?", did): raise donnees.Refus("Un tableau du manuscrit, un calcul ou un autre jeu en dépend.")
-            ecrire("DELETE FROM donnees WHERE id=?", did)
-            if d["copie"] and not un("SELECT 1 FROM donnees WHERE copie=?", d["copie"]): (dossier_donnees() / d["copie"]).unlink(missing_ok=True)
-            return redirect(f"/p/{pid}/donnees")
+            oublier("donnees", d); return redirect(f"/p/{pid}/donnees")
+        if acte in ("revenir", "effacer"): regler_ancien("donnees", d); return redirect(ici)
         if acte in ("verifier", "adopter") and d["origine"] in ("chemin", "adresse"):
             x = releve(d["origine"], d["lieu"]); meme = (x["sha"], x["taille"], x["nombre"]) == (d["sha"], d["taille"], d["nombre"]) and (x["sha"] or x["modifie"] == d["modifie"])
             if acte == "adopter" or d["etat"] == "noté sans être ouvert": ecrire("UPDATE donnees SET taille=?, modifie=?, sha=?, nombre=?, etat=?, vu=? WHERE id=?", x["taille"], x["modifie"], x["sha"], x["nombre"], x["etat"], maintenant(), did)
@@ -1330,10 +1377,7 @@ def page_donnee(pid, did):
         if acte == "remplacer" and d["origine"] == "fichier" and (f := request.files.get("fichier")) and f.filename:
             lieu = re.sub(r"[^\w.() -]+", "_", Path(f.filename.replace("\\", "/")).name)[-120:]
             if suspect(lieu): raise donnees.Refus("Le nom ou le chemin contient ce qui ressemble à un numéro d'examen ou de sécurité sociale.")
-            x = deposer(f.read(), lieu); ancien = d["copie"]
-            ecrire("UPDATE donnees SET lieu=?, copie=?, taille=?, sha=?, vu=? WHERE id=?", lieu, x["copie"], x["taille"], x["sha"], maintenant(), did)
-            if app.config["VISITES"] and ancien and ancien != x["copie"] and not un("SELECT 1 FROM donnees WHERE copie=?", ancien): (dossier_donnees() / ancien).unlink(missing_ok=True)
-            return redirect(ici)
+            jeter("donnees", changer("donnees", did, deposer(f.read(), lieu) | {"lieu": lieu}, "fichier remplacé")); return redirect(ici)
         brut = octets_de(d) if lisible else None
         if lisible: T = donnees.sain(brut, d["lieu"])
         if acte in ("tableau", "refaire") and T:
@@ -1358,17 +1402,111 @@ def page_donnee(pid, did):
     except sqlite3.IntegrityError: souci = "La partie vient d'être enregistrée ailleurs. Recommence."
     bouge = None
     if d["origine"] == "chemin" and d["etat"] != "changé" and d["taille"] is not None and (c := donnees.permis(d["lieu"], lectures("dossier"))): bouge = "introuvable" if not c.exists() else "changé" if c.is_file() and donnees.mesurer(c, False)[:2] != (d["taille"], d["modifie"]) else None
-    return page("donnee.html", "donnees", d=d, visible=visible, T=T or {}, souci=souci, bouge=bouge, ORIGINES=ORIGINES, tires=[t for t in tirages(pid) if t["donnee"] == did], P=parties(pid), issu=d["issu"] and la_donnee(pid, d["issu"]), LIGNES_TABLEAU=LIGNES_TABLEAU, code=400 if souci and request.method == "POST" else 200)
+    return page("donnee.html", "donnees", d=d, visible=visible, T=T or {}, souci=souci, bouge=bouge, ORIGINES=ORIGINES, tires=[t for t in tirages(pid) if t["donnee"] == did], calculs=[a for a in analyses(pid).values() if a["donnee"] == did and a["perime"]], anciens=q("SELECT * FROM anciens WHERE genre='donnees' AND objet=? ORDER BY id DESC", did), corriger=bool(T) and corrigeable(d) and donnees.tient(T), P=parties(pid), issu=d["issu"] and la_donnee(pid, d["issu"]), LIGNES_TABLEAU=LIGNES_TABLEAU, code=400 if souci and request.method == "POST" else 200)
 
 
 @app.route("/p/<int:pid>/donnees/<int:did>/fichier")
 def fichier_donnee(pid, did):
     projet(pid, "interne", "directeur", "relecteur"); d = la_donnee(pid, did); d["copie"] or abort(404)
-    return send_file(dossier_donnees() / d["copie"], download_name=d["lieu"], as_attachment=True, mimetype="application/octet-stream")
+    if i := request.args.get("ancien", 0, int): d = json.loads(ancien("donnees", did, i)["fiche"])
+    if not (f := dossier_donnees() / d["copie"]).is_file(): abort(404)
+    return send_file(f, download_name=d["lieu"], as_attachment=True, mimetype="application/octet-stream")
+
+
+# --- un petit tableau se corrige à l'écran, qu'il soit dans un fichier déposé ou tapé dans le texte
+class Perime(Exception): pass
+def corrigeable(d): return d["origine"] == "fichier" and donnees.ext(d["lieu"]) in donnees.GRILLE
+def uni(s): return re.sub(r"\r\n?", "\n", s)      # un formulaire rend tout saut de ligne en CR LF
+
+
+def saisie():
+    """La grille postée : (titres des colonnes, [(rang d'origine ou None, cases)]), sans les lignes à retirer ni les lignes vides. Les anciennes dans l'ordre, puis les neuves."""
+    C, V, O, X = ([uni(v) for v in request.form.getlist(k)] for k in ("h", "c", "o", "retire")); n = len(C); rangs = [int(o) for o in O if re.fullmatch(r"\d{1,6}", o)]
+    if not n or len(V) != len(O) * n or rangs != sorted(set(rangs)) or O != [*map(str, rangs), *[""] * (len(O) - len(rangs))]: abort(400)
+    return C, [(int(o) if o else None, l) for o, l in zip(O, (V[i:i + n] for i in range(0, len(V), n))) if any(v.strip() for v in l) and not (o and o in X)]
+
+
+def reporter(L, G):
+    """(lignes à écrire, cases tapées, ce qui change en toutes lettres). Une case non touchée garde ses blancs et ses sauts de ligne."""
+    if any(o is not None and o >= len(L) for o, _ in G): abort(400)
+    S, tapees, corrigees = [], [], 0
+    for o, l in G:
+        A = L[o] if o is not None else [None] * len(l); neuf = [a if a is not None and uni(a) == v else v.strip() for a, v in zip(A, l)]; t = [v for a, v in zip(A, neuf) if a != v]
+        S.append((o, neuf)); tapees += t; corrigees += len(t) if o is not None else 0
+    if not S: raise donnees.Refus("Il ne resterait aucune ligne.")
+    neuves = sum(o is None for o, _ in S); dit = lambda n, quoi, fait: [f"{n} {quoi}{'s' * (n > 1)} {fait}{'s' * (n > 1)}"] if n else []
+    return S, tapees, ", ".join(dit(neuves, "ligne", "ajoutée") + dit(len(L) - len(S) + neuves, "ligne", "retirée") + dit(corrigees, "case", "corrigée"))
+
+
+def grille(C, lignes, code=200, **k):
+    """Trois lignes vides en bas : sans JavaScript aussi, on ajoute un cas."""
+    return page("grille.html", "donnees" if k["genre"] == "donnees" else "figures", C=C, lignes=lignes + [(None, [""] * len(C))] * 3, larges=[min(max(6, len(c), *(len(l[i]) for _, l in lignes)), 28) for i, c in enumerate(C)], code=code, **k)
+
+
+@app.route("/p/<int:pid>/donnees/<int:did>/modifier", methods=["GET", "POST"])
+def modifier_donnee(pid, did):
+    """Chaque enregistrement est une nouvelle copie figée ; l'ancienne reste dans l'historique, et ce qui en dépend est dit « à refaire »."""
+    p = projet(pid, "interne"); d = la_donnee(pid, did); fiche = f"/p/{pid}/donnees/{did}"; souci, perime, code = None, False, 200
+    if p["archive"] or not corrigeable(d): return redirect(fiche)
+    try:
+        if not donnees.tient(T := tables(d)): raise donnees.Refus("Tableau trop grand pour être corrigé à l'écran : télécharge-le, corrige-le dans ton tableur, puis remplace le fichier.")
+    except donnees.Refus as e: flash(str(e), "att"); return redirect(fiche)
+    f = request.values.get("feuille", next(iter(T)))
+    if f not in T: abort(404)
+    C, L = T[f]; lignes = list(enumerate(L))
+    if request.method == "POST":
+        H, G = saisie()
+        try:
+            if H != [uni(c) for c in C]: C = H; raise donnees.Refus("Le fichier a été remplacé entre-temps par un autre, qui n'a pas les mêmes colonnes : ta saisie, encore affichée ici, ne peut pas s'y enregistrer.")
+            if champ("sha") != d["sha"]: raise Perime
+            S, tapees, bilan = reporter(L, G)
+            if not bilan: flash("Rien n'a changé.", "att"); return redirect(fiche)
+            if x := next((v for v in tapees if donnees.VALEURS.fullmatch(v)), None): raise donnees.Refus(f"« {x} » ressemble à un numéro d'examen ou de sécurité sociale, ou à un mail. Mets plutôt un code dont la correspondance reste sur ta machine.")
+            o = donnees.recrire(octets_de(d), d["lieu"], f, S)
+            with seul():
+                if la_donnee(pid, did)["sha"] != d["sha"]: raise Perime
+                vieux = changer("donnees", did, deposer(o, d["lieu"]) | {"lieu": d["lieu"]}, bilan + (f" : {n}" if (n := champ("note")[:200]) else ""))
+            jeter("donnees", vieux); flash(f"Nouvelle copie figée : {bilan}.", "ok"); return redirect(fiche)
+        except Perime: perime, code, lignes = True, 409, [(i if i < len(L) else None, l) for i, (_, l) in enumerate(G)]
+        except donnees.Refus as e: souci, code, lignes = str(e), 400, G
+    return grille(C, lignes, code, genre="donnees", nom=d["nom"] + (f", {f}" if f else ""), retour=fiche, actuel=fiche, caches=dict(sha=d["sha"], feuille=f), souci=souci, perime=perime)
+
+
+@app.route("/p/<int:pid>/partie/<int:paid>/tableau/<int:bloc>", methods=["GET", "POST"])
+def modifier_tableau(pid, paid, bloc):
+    """Un tableau tapé dans le texte : l'enregistrer fait une version de la partie. Celui qui vient d'un jeu de données s'y corrige, sinon il ne lui correspondrait plus."""
+    p = projet(pid, "interne"); partie(pid, paid); ici = f"/p/{pid}/figures"; souci, perime, code = None, False, 200; emp = lambda b: hashlib.sha256(b.encode()).hexdigest()[:16]
+    if p["archive"]: return redirect(ici)
+
+    def lu(avant=""):
+        """Le tableau reconnu à son contenu : un paragraphe ajouté plus haut par un autre ne fait pas écrire à côté."""
+        g.pop("parties", None); pa = next(x for x in parties(pid) if x["id"] == paid); B = blocs(pa["texte"]); i = min((i for i, b in enumerate(B) if est_tableau(b) and (emp(b) == avant if avant else i == bloc)), key=lambda i: abs(i - bloc), default=None)
+        if i is None: return pa, B, i, None, [], [], []
+        t = B[i].split("\n"); o = objet(B[i - 1]) if i else None; C = donnees.cases_md(t[0]); return pa, B, i, o and o[0][0] == "t" and o or None, t, C, [donnees.cases_md(l, len(C)) for l in t[2:]]
+    pa, B, i, o, t, C, L = lu(); lignes = list(enumerate(L))
+    if request.method == "GET" and i is None: abort(404)
+    if request.method == "GET" and o and (did := origine_de(pid, o[0])): return redirect(f"/p/{pid}/donnees/{did}/modifier")
+    if request.method == "POST":
+        H, G = saisie(); H = [h.strip() for h in H]
+        try:
+            with seul():
+                pa, B, i, o, t, C, L = lu(champ("avant") or "?")
+                if i is None: raise Perime
+                if len(H) != len(C): abort(400)
+                if o and origine_de(pid, o[0]): abort(409)
+                S, _, bilan = reporter(L, G); bilan = ", ".join(x for x in (bilan, "en-tête corrigé" if H != C else "") if x)
+                if bilan:
+                    B[i] = "\n".join([donnees.ligne_md(H) if H != C else t[0], t[1], *(donnees.ligne_md(l) if r is None or l != L[r] else t[2 + r] for r, l in S)])
+                    ecrire("INSERT INTO versions(partie,n,texte,par,quand,note) VALUES(?,?,?,?,?,?)", paid, pa["n"] + 1, propre("\n\n".join(B)), g.m["id"], maintenant(), "tableau : " + bilan + (f" : {n}" if (n := champ("note")[:200]) else ""))
+            flash(f"Version {pa['n'] + 1} de « {pa['titre']} » enregistrée : {bilan}." if bilan else "Rien n'a changé.", "ok" if bilan else "att"); return redirect(ici)
+        except Perime:
+            pa, B, i, o, t, C, L = lu(); perime, code, C, lignes = True, 409, H, [(k if len(C) == len(H) and k < len(L) else None, l) for k, (_, l) in enumerate(G)]; i = i if t and len(donnees.cases_md(t[0])) == len(H) else None
+        except donnees.Refus as e: souci, code, C, lignes = str(e), 400, H, G
+    return grille(C, lignes, code, genre="texte", nom=poser_chiffres(o[1]) if o and o[1] else "Tableau", retour=ici, actuel=f"/p/{pid}/partie/{paid}", caches=dict(avant=emp(B[i]) if i is not None else "?"), souci=souci, perime=perime, perdu=perime and i is None, brouillon=pa["brouillon"], partie=pa["titre"])
 
 
 # --- Ocularium : la visionneuse n'a ni comptes ni copie des données, elle les demande ici
-SOURCE = re.compile(r"/voir/[0-9a-f]{20}\?[\w=.&-]{1,200}")
+SOURCE = re.compile(r"/voir/[0-9a-f]{20}\?[\w=.,&-]{1,200}")
 
 
 def signe(sel): return URLSafeTimedSerializer(app.config["LIAISON"] or abort(404), salt=sel)
@@ -1415,7 +1553,7 @@ def liaison():
     P = []
     for p in mes_projets():
         projet(p["id"]); D = q("SELECT * FROM donnees WHERE projet=? ORDER BY id", p["id"]) if voit_lames() else []
-        P.append(dict(id=p["id"], titre=p["titre"], peut=g.m["role"] == "interne" and not p["archive"], donnees=[dict(id=d["id"], nom=d["nom"], chemin=str(c)) for d in D if (c := visible(d))]))
+        P.append(dict(id=p["id"], titre=p["titre"], peut=g.m["role"] == "interne" and not p["archive"], figures=[i["cle"] for i in q("SELECT cle FROM images WHERE projet=? AND stat IS NULL ORDER BY id DESC", p["id"])], donnees=[dict(id=d["id"], nom=d["nom"], chemin=str(c)) for d in D if (c := visible(d))]))
     return jsonify(nom=g.qui, lecture=g.lecture, invite=bool(g.lien), espace=Path(g.visite).parent.name if app.config["VISITES"] else "", projets=P)
 
 
@@ -1427,7 +1565,7 @@ def nombre(s):
 
 @app.route("/p/<int:pid>/planche", methods=["GET", "POST"])
 def faire_planche(pid):
-    projet(pid, "interne"); I = sorted(images(pid).values(), key=lambda i: i["id"]); souci = None
+    projet(pid, "interne"); I = sorted(images(pid).values(), key=lambda i: i["id"]); souci = None; vieille = images(pid).get(request.values.get("refaire", "")); vieille = vieille if vieille and vieille["recette"] else None
     if request.method == "POST":
         choix = sorted(((n, i) for i in I if (n := request.form.get(f"o{i['id']}", type=int))), key=lambda x: (x[0], x[1]["id"]))
         for _, i in choix:
@@ -1439,10 +1577,10 @@ def faire_planche(pid):
             try: octets, _, _ = planche.composer([((dossier_images() / i["fichier"]).read_bytes(), i["um_px"]) for _, i in choix], col, lettres, barre, app.config["PIXELS"])
             except planche.Trop as e: souci = f"La planche ferait {e} pixels, c'est trop. Prends moins d'images, ou plus petites."
             else:
-                cle = ajouter_image(pid, octets, champ("cle") or "planche", recette=json.dumps(dict(images=[i["cle"] for _, i in choix], colonnes=col, lettres=lettres, barre=barre), ensure_ascii=False))
-                return redirect(f"/p/{pid}/figures?ajoutee={cle}")
-    avant = json.loads((images(pid).get(request.args.get("refaire", "")) or {}).get("recette") or "{}")
-    return page("planche.html", "figures", I=[i for i in I if not i["recette"]], souci=souci, avant=avant, F=request.form)
+                cle = ajouter_image(pid, octets, champ("cle") or "planche", recette=json.dumps(dict(images=[i["cle"] for _, i in choix], colonnes=col, lettres=lettres, barre=barre), ensure_ascii=False), remplace=vieille)
+                return redirect(f"/p/{pid}/figures?ajoutee={cle}{'&remplacee=1' if vieille else ''}")
+    avant = json.loads((vieille or {}).get("recette") or "{}")
+    return page("planche.html", "figures", vieille=vieille, I=[i for i in I if not i["recette"]], souci=souci, avant=avant, F=request.form)
 
 
 @app.route("/p/<int:pid>/sigles", methods=["GET", "POST"])
@@ -1458,7 +1596,9 @@ def page_sigles(pid):
 
 @app.route("/p/<int:pid>/figure/<cle>")
 def servir_figure(pid, cle):
-    projet(pid); i = images(pid).get(cle) or abort(404)
+    projet(pid, *(["interne", "directeur", "relecteur"] if "ancien" in request.args else [])); i = images(pid).get(cle) or abort(404)
+    if "ancien" in request.args: i = json.loads(ancien("images", i["id"], request.args.get("ancien", 0, int))["fiche"])
+    if not (dossier_images() / i["fichier"]).is_file(): abort(404)
     return send_file(dossier_images().resolve() / i["fichier"], mimetype="image/" + i["fichier"].rsplit(".")[-1])
 
 
@@ -1807,7 +1947,7 @@ def comparer(p, nomf, octets):
     if recu and not connue: notes.append("Ce fichier ne dit pas de quelle version il part : il est comparé à la version actuelle.")
     I = {k: o for src in (doc, lu) if src for k, o in src["images"].items() if any(f"(fig:{k})" in x["texte"] for x in P)}
     for k in [k for k in I if k in images(pid)]:
-        if not images(pid)[k]["fichier"].startswith(hashlib.sha256(I.pop(k)).hexdigest()[:24]): notes.append(f"L'image « {k} » a changé : ajoute la nouvelle dans Figures, une image ne se remplace pas.")
+        if not images(pid)[k]["fichier"].startswith(hashlib.sha256(I.pop(k)).hexdigest()[:24]): notes.append(f"L'image « {k} » a changé : remplace-la dans Figures.")
     for n in N:
         if "donnees" not in n.split("/")[:-1] or nu(n) == "MANIFEST.tsv": continue
         o = z.read(n); s = hashlib.sha256(o).hexdigest(); m = re.fullmatch(r"(\d{1,9})_(.+)", nu(n)); d = m and un("SELECT * FROM donnees WHERE id=? AND projet=?", int(m[1]), pid)
@@ -1842,14 +1982,10 @@ def reprendre(pid):
                 if champ("refs"): b.executemany("INSERT INTO refs(projet,cle,csl) VALUES(?,?,?)", [(pid, k, json.dumps(c, ensure_ascii=False)) for k, c in C["refs"]])
                 for x in C["donnees"]:
                     if champ("donnee:" + x["fichier"]) != "1": continue
-                    y = deposer(x["octets"], x["lieu"]) | {"vu": maintenant()}
-                    if x["id"]:
-                        vieux = (un("SELECT copie FROM donnees WHERE id=?", x["id"]) or {}).get("copie")
-                        b.execute(f"UPDATE donnees SET {','.join(k + '=?' for k in y)} WHERE id=?", (*y.values(), x["id"]))
-                        if vieux and vieux != y["copie"]: anciens.append(vieux)
-                    else: y |= dict(projet=pid, nom=x["nom"], nature="traitée", origine="fichier", lieu=x["lieu"], quand=maintenant()); b.execute(f"INSERT INTO donnees({','.join(y)}) VALUES({','.join('?' * len(y))})", (*y.values(),))
-            for ancien in anciens if app.config["VISITES"] else ():      # hors démo, l'ancien fichier reste sur le disque : un remplacement par erreur se rattrape
-                if not un("SELECT 1 FROM donnees WHERE copie=?", ancien): (dossier_donnees() / ancien).unlink(missing_ok=True)
+                    y = deposer(x["octets"], x["lieu"])
+                    if x["id"]: anciens.append(changer("donnees", x["id"], y | {"lieu": x["lieu"]}, note))
+                    else: y |= dict(vu=maintenant(), projet=pid, nom=x["nom"], nature="traitée", origine="fichier", lieu=x["lieu"], quand=maintenant()); b.execute(f"INSERT INTO donnees({','.join(y)}) VALUES({','.join('?' * len(y))})", (*y.values(),))
+            for f in anciens: jeter("donnees", f)
             return redirect(f"{ici}?fait={','.join(map(str, faites)) or 0}")
         except sqlite3.IntegrityError: souci = "Une partie vient d'être enregistrée ailleurs. Dépose le fichier une seconde fois."
         except donnees.Refus as e: souci = str(e)

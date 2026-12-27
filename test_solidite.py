@@ -7,7 +7,7 @@ word          ce qu'un Word rapporte ; ce qu'il ne rapporte pas doit être dit ;
 exports       Word et PDF comparés à test_exports.json (--noter pour refaire cette référence après un changement voulu)
 
 Bases jetables, noms fictifs, rien ne sort de la machine. word et exports demandent LibreOffice et poppler."""
-import collections, difflib, hashlib, http.cookiejar, io, json, os, random, re, resource, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zipfile
+import collections, difflib, hashlib, html.parser, http.cookiejar, io, json, os, random, re, resource, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -79,6 +79,7 @@ def droits():
     d, con = monde(); A.app.config["SAUVEGARDE"] = tempfile.mkdtemp(); A.verifier = lambda db, pid: A.EN_COURS.discard(pid); A.lire_json = lambda u: (404, None); A.zotero_lire = lambda z: []; A.document.convertir = lambda *a, **k: io.BytesIO(b"PK")
     v = lambda s, *a: valeur(con, s, *a); P = dict(con.execute("SELECT titre, id FROM parties WHERE projet=1")); M = dict(con.execute("SELECT compte, id FROM membres WHERE projet=1"))
     pa, res, dis = P["Introduction"], P["Résultats"], P["Discussion"]; att = lambda c: v("SELECT id FROM relectures WHERE rendue IS NULL AND relecteur=?", M[c]); rd, rr = att("dominique"), att("alex"); br = v("SELECT id FROM commentaires WHERE relecture=?", rr)
+    con.execute("INSERT INTO anciens(genre,objet,fichier,fiche,quand) SELECT 'images', id, fichier, json_object('fichier',fichier,'largeur',1,'hauteur',1), '2026-01-01T00:00:00' FROM images WHERE cle='deroule'"); con.execute("INSERT INTO anciens(genre,objet,fichier,fiche,quand) SELECT 'donnees', id, copie, json_object('copie',copie,'lieu',lieu,'taille',1,'sha','x'), '2026-01-01T00:00:00' FROM donnees WHERE nom LIKE 'Accord%'"); aim, ado = (v("SELECT id FROM anciens WHERE genre=?", x) for x in ("images", "donnees"))
     con.execute("INSERT INTO commentaires(relecture,bloc,texte) VALUES(?,0,'brouillon')", (rd,)); bd_ = v("SELECT max(id) FROM commentaires"); ouvert = v("SELECT c.id FROM commentaires c JOIN relectures r ON r.id=c.relecture WHERE r.partie=? AND propose IS NOT NULL AND etat='ouvert' AND rendue IS NOT NULL", res)
     did = v("SELECT id FROM donnees WHERE projet=1 AND nom LIKE 'Accord%'"); con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,copie,sha,quand,etat) VALUES(1,'Seule','traitée','fichier','s.csv','lui.csv','x','x','copie figée')"); seule = v("SELECT max(id) FROM donnees")
     un = lambda t: v(f"SELECT id FROM {t} WHERE projet=1"); regle = v("SELECT r.id FROM regles r JOIN guides g ON g.id=r.guide WHERE g.projet=1 AND r.champ='taille'"); lame = {f"o{i}": n for n, (i,) in enumerate(con.execute("SELECT id FROM images WHERE projet=1 AND cle LIKE 'dessin%'"), 1)}; con.commit()
@@ -97,6 +98,11 @@ def droits():
         *[("POST", "/p/1/references", f, "i") for f in (dict(acte="synchro", type="groups", id="12"), dict(acte="oublier"), dict(acte="retirer", ref=un("refs")), dict(acte="doi", doi="10.1/x"), dict(acte="zotero", json='[{"title":"Neuf"}]'))],
         *[("POST", f"/p/1/commentaire/{ouvert}", f, "i") for f in (dict(acte="accepter"), dict(acte="traiter"), dict(acte="refuser", texte="non"))], ("POST", "/p/1/permis", dict(acte="demander"), "i", 409),
         ("POST", f"/p/1/donnees/{cas}/stats", dict(question="comparer", unite="un", mesure=4, groupe=2), "i"), *[("POST", "/p/1/stats/1", dict(quoi=q_, partie=dis), "i") for q_ in ("resultat", "methode", "tableau", "figure")],
+        # corriger un tableau, remplacer une image, reprendre ou effacer une version précédente
+        ("GET", f"/p/1/donnees/{did}/modifier", None, "i"), ("GET", f"/p/1/partie/{res}/tableau/3", None, "i"), ("GET", f"/p/1/donnees/{did}/fichier?ancien={ado}", None, EQUIPE), ("GET", f"/p/1/figure/deroule?ancien={aim}", None, EQUIPE),
+        ("POST", f"/p/1/donnees/{did}/modifier", dict(sha=v("SELECT sha FROM donnees WHERE id=?", did), feuille="", h=["Lecteur 1", "Lecteur 2", "Lames"], o=["0", ""], c=["bas", "bas", "9", "x", "y", "1"]), "i"),
+        ("POST", f"/p/1/partie/{res}/tableau/3", dict(avant=hashlib.sha256(A.blocs(v("SELECT texte FROM versions WHERE partie=? ORDER BY n DESC", res))[3].encode()).hexdigest()[:16], h=["", "b", "h", "T"], o=["0"], c=["x", "1", "2", "3"]), "i"),
+        ("POST", "/p/1/figures", lambda: dict(remplace="dessin-1", image=image()), "i"), *[("POST", "/p/1/figures", dict(acte=x, cle="deroule", ancien=aim), "i") for x in ("revenir", "effacer")], *[("POST", f"/p/1/donnees/{did}", dict(acte=x, ancien=ado), "i") for x in ("revenir", "effacer")],
         # relire : chacun la sienne ; seul le directeur valide
         ("POST", f"/p/1/partie/{dis}/relecture", dict(relecteur=M["alex"]), EQUIPE), ("POST", f"/p/1/commentaire/{ouvert}", dict(texte="Je réponds."), EQUIPE),
         ("POST", f"/p/1/relecture/{rd}/commenter", dict(bloc=0, texte="x"), "d"), ("POST", f"/p/1/relecture/{rr}/commenter", dict(bloc=0, texte="x"), "r"), ("POST", f"/p/1/relecture/{rd}/retirer/{bd_}", {}, "d"), ("POST", f"/p/1/relecture/{rr}/retirer/{br}", {}, "r"),
@@ -294,6 +300,7 @@ def saine(base):
     images = Path(base).with_name("figures")
     for pid, cle, f in con.execute("SELECT projet, cle, fichier FROM images"): o = (images / f).read_bytes(); assert not re.match(r"[0-9a-f]{24}\.", f) or f.startswith(hashlib.sha256(o).hexdigest()[:24]), f"image abîmée : {f}"
     for f, s in con.execute("SELECT copie, sha FROM donnees WHERE copie IS NOT NULL AND length(sha)=64"): assert hashlib.sha256((images.with_name("donnees") / f).read_bytes()).hexdigest() == s, f
+    for genre, f in con.execute("SELECT genre, fichier FROM anciens") if valeur(con, "PRAGMA user_version") > 10 else (): assert (images.with_name("donnees" if genre == "donnees" else "figures") / f).is_file(), f"version précédente perdue : {f}"
     out = re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+", "T", tout(con)); con.close(); return out
 
 
@@ -315,6 +322,9 @@ def interruption():
     for q_ in ("resultat", "tableau", "figure"): assert I.poster("/p/1/stats/1", quoi=q_, partie=P["Introduction"]).status_code == 302
     assert I.poster(f"/p/1/donnees/{lames}", acte="remplacer", fichier=(io.BytesIO(grades), "g.csv")).status_code == 302; GESTES |= {"refaire un calcul": ("i", "/p/1/stats/1", lambda: dict(acte="refaire")), "calculer": ("i", f"/p/1/donnees/{cas}/stats", lambda: dict(question="comparer", unite="un", mesure=4, groupe=2)), "mettre une figure calculée": ("i", "/p/1/stats/2", lambda: dict(quoi="figure", partie=dis))}
     assert I.poster(f"/p/1/donnees/{cas}/stats", question="accord", unite="un", a=1, b=2).location == "/p/1/stats/2"
+    # corriger un tableau, remplacer une image, revenir en arrière
+    assert I.poster("/p/1/figures", remplace="dessin-2", image=(io.BytesIO(png("red")), "x.png")).location.endswith("remplacee=1"); a2 = v("SELECT id FROM anciens WHERE genre='images'"); grille = Formulaire(I.lire(f"/p/1/donnees/{cas}/modifier").get_data(as_text=True), "grille").corps(retire="1"); grille["c"][1] = "bas"
+    GESTES |= {"enregistrer une grille": ("i", f"/p/1/donnees/{cas}/modifier", lambda: grille), "remplacer une image": ("i", "/p/1/figures", lambda: dict(remplace="dessin-1", image=(io.BytesIO(png("pink")), "rose.png"))), "reprendre une image": ("i", "/p/1/figures", lambda: dict(acte="revenir", cle="dessin-2", ancien=a2)), "effacer une version": ("i", "/p/1/figures", lambda: dict(acte="effacer", cle="dessin-2", ancien=a2))}
     photo = Path(tempfile.mkdtemp()) / "photo"; con.close(); avant = saine(d / "t.db"); shutil.copytree(d, photo); points = 0
 
     def repartir(): shutil.rmtree(d); shutil.copytree(photo, d)
@@ -747,6 +757,102 @@ def audit():
         trop = montres(qui, archive); assert not trop, f"{qui}, {'archivé' if archive else 'ouvert'} : {len(trop)} formulaires montrés que le serveur refuse\n  " + "\n  ".join(trop)
     assert len(montres("i", False)) > 10      # le témoin : sur un manuscrit ouvert, l'interne en voit
     return "accès, fichiers, pages"
+
+
+class Formulaire(html.parser.HTMLParser):
+    """Un formulaire de la page, rendu comme un navigateur le renverrait : un champ d'une ligne perd ses sauts de ligne, les autres deviennent CR LF, une case non cochée ne part pas."""
+    def __init__(self, page, ident):
+        super().__init__(); self.ident, self.dedans, self.zone, self.L = ident, False, None, []; self.feed(page); assert self.L, "formulaire absent"
+    def handle_starttag(self, t, a):
+        a = dict(a)
+        if t == "form": self.dedans = a.get("id") == self.ident
+        elif self.dedans and t == "input" and a.get("name") and a.get("type") != "checkbox": self.L.append([a["name"], (a.get("value") or "") if a.get("type") == "hidden" else re.sub(r"[\r\n]", "", a.get("value") or "")])
+        elif self.dedans and t == "textarea": self.zone = [a["name"], ""]
+    def handle_data(self, x):
+        if self.zone: self.zone[1] += x
+    def handle_endtag(self, t):
+        if t == "form": self.dedans = False
+        if t == "textarea" and self.zone: self.zone[1] = self.zone[1].removeprefix("\n"); self.L.append(self.zone); self.zone = None
+    def corps(self, **plus):
+        d = collections.defaultdict(list)
+        for k, v in self.L: d[k].append(re.sub(r"\r\n?|\n", "\r\n", v))
+        return dict(d) | plus
+
+
+@famille
+def tableaux():
+    # --- le fichier réécrit : rien d'autre que les cases voulues
+    import datetime as dt, openpyxl; from openpyxl.comments import Comment; from openpyxl.styles import PatternFill
+    D = A.donnees; rangees = lambda o, n, f="": list(enumerate(D.lire(o, n)[f][1]))
+
+    def refus(f):
+        try: f()
+        except D.Refus as e: return str(e)
+        raise AssertionError("aurait dû être refusé")
+    for o, n in ((b"a;b\n1;x\n2;y\n", "a.csv"), ("\ufeffa,b\r\n1,é\r\n".encode(), "b.csv"), ("a;b\n1;é\n".encode("cp1252"), "c.csv"), (b"a\tb\n1\t2\n", "d.tsv")): assert D.recrire(o, n, "", rangees(o, n)) == o, n      # séparateur, marque, encodage et fins de ligne gardés
+    o = b'a;b\n"x;y";"dit ""oui"""\n"l1\nl2";3\n'; assert D.lire(D.recrire(o, "e.csv", "", rangees(o, "e.csv")), "e.csv") == D.lire(o, "e.csv") and D.recrire(b"a;b\n1;x\n2;y\n", "a.csv", "", [(1, ["2", "z"]), (None, ["3", "t;u"])]) == b'a;b\n2;z\n3;"t;u"\n'
+    x = D.recrire("a;b\n1;é\n".encode("cp1252"), "c.csv", "", [(0, ["1", "é"]), (None, ["2", "≥ 3"])]); assert D.lire(x, "c.csv")[""][1] == [["1", "é"], ["2", "≥ 3"]]      # un signe que l'ancien encodage n'a pas
+    wb = openpyxl.Workbook(); w = wb.active; w.title = "Cas"; w.append(["code", "poids\n(g)", "date", "note"]); enr = lambda: (b := io.BytesIO(), wb.save(b))[0].getvalue()
+    for i in range(1, 6): w.append([f"{i:03d}", 400.5 + i, dt.datetime(2026, 1, i), None if i % 2 else "deux\nlignes"])
+    w["A4"].fill = PatternFill("solid", fgColor="FFFF00"); w["B4"].comment = Comment("pesé deux fois", "moi"); w["C6"].number_format = "DD/MM/YYYY"; w2 = wb.create_sheet("Autre"); w2.append(["x"]); w2.append([1]); xl = enr()
+    L = rangees(xl, "x.xlsx", "Cas"); L[2][1][1] = "410,2"; del L[1]; L += [(None, ["007", "1,5", "09/01/2026", "=A1"]), (None, ["008", "abc", "", ""])]; n = D.recrire(xl, "x.xlsx", "Cas", L); r = openpyxl.load_workbook(io.BytesIO(n))["Cas"]
+    assert [[c.value for c in l] for l in r.iter_rows()][1:] == [["001", 401.5, dt.datetime(2026, 1, 1), None], ["003", 410.2, dt.datetime(2026, 1, 3), None], ["004", 404.5, dt.datetime(2026, 1, 4), "deux\nlignes"], ["005", 405.5, dt.datetime(2026, 1, 5), None], ["007", 1.5, dt.datetime(2026, 1, 9), "=A1"], ["008", "abc", None, None]]
+    assert r["A3"].fill.fgColor.rgb == "00FFFF00" and r["B3"].comment.text == "pesé deux fois" and r["C5"].number_format == r["C6"].number_format == "DD/MM/YYYY" and D.lire(n, "x.xlsx")["Autre"] == D.lire(xl, "x.xlsx")["Autre"]      # la couleur et la remarque suivent leur ligne
+    w2["B7"] = "=1+1"; assert "formules" in refus(lambda: D.recrire(enr(), "x.xlsx", "Cas", [])); w2["B7"] = None; w.merge_cells("A2:A3"); assert "fusionnées" in refus(lambda: D.recrire(enr(), "x.xlsx", "Cas", []))
+    assert D.cases_md("| a | b \\| c | |") == ["a", "b | c", ""] and D.cases_md(D.ligne_md(["a|b", " c\nd ", ""])) == ["a|b", "c d", ""] and D.cases_md("| a |", 3) == ["a", "", ""]
+
+    # --- à l'écran : ajouter un cas
+    d, con = monde(); v = lambda s, *a: valeur(con, s, *a); k = Client("i"); lire = lambda u: k.lire(u).get_data(as_text=True); did = v("SELECT id FROM donnees WHERE projet=1 AND nom LIKE 'Grades%'"); u = f"/p/1/donnees/{did}"; m = u + "/modifier"; copie = lambda i=did: v("SELECT copie FROM donnees WHERE id=?", i); octets = lambda i=did: (d / "donnees" / copie(i)).read_bytes()
+    h = lire(m); f = Formulaire(h, "grille").corps(); vieux, o0 = copie(), octets(); assert len(f["o"]) == 123 and f["o"][-3:] == [""] * 3 and f["h"] == ["lame", "lecteur_1", "lecteur_2"] and "Modifier le tableau" in lire(u) and "Modifier les données" not in lire("/p/1/figures")
+    assert k.poster(m, f).status_code == 302 and copie() == vieux and not v("SELECT count(*) FROM anciens") and "a changé." in lire(u)      # rien de touché : ni copie ni historique
+    f["c"][-9:-6] = ["F121", "haut", "bas "]; f["c"][1] = {"bas": "haut", "haut": "bas"}[f["c"][1]]; r = k.poster(m, f, note="cas retrouvé"); assert r.status_code == 302 and r.location == u
+    l0, l1 = o0.decode().split("\n"), octets().decode().split("\n"); assert l1[2:121] == l0[2:121] and l1[121] == "F121;haut;bas" and l1[1] != l0[1] and len(l1) == len(l0) + 1 and (d / "donnees" / vieux).read_bytes() == o0
+    h = lire(u); a = con.execute("SELECT * FROM anciens").fetchone(); assert a["par"] == "Camille Exemple" and a["note"] == "1 ligne ajoutée, 1 case corrigée : cas retrouvé" and a["note"] in h and "Calcul n° 1</a> : fait avec une version antérieure" in h and v("SELECT sha FROM donnees WHERE id=?", did) == hashlib.sha256(octets()).hexdigest()
+    assert k.lire(f"{u}/fichier?ancien={a['id']}").data == o0 != k.lire(u + "/fichier").data and k.poster("/p/1/stats/1", acte="refaire").status_code == 302 and json.loads(v("SELECT resultat FROM analyses WHERE projet=1 AND n=1 ORDER BY tour DESC"))["chiffres"]["n"] == "121"
+    # un numéro d'examen tapé : une case suffit, là où la lecture du fichier entier n'en verrait pas assez
+    f = Formulaire(lire(m), "grille").corps(); f["c"][-9:-6] = ["25P01234", "haut", "bas"]; avant = copie(); r = k.poster(m, f); assert r.status_code == 400 and "25P01234" in r.get_data(as_text=True) and copie() == avant; D.sain(octets() + b"25P01234;haut;bas\n", "x.csv")
+    # retirer, vider : pas de trou ; tout retirer : refusé
+    f = Formulaire(lire(m), "grille").corps(retire=["0", "5"]); n = len(f["h"]); f["c"][7 * n:8 * n] = [""] * n; k.poster(m, f); assert [l[:4] for l in octets().decode().split("\n")[1:7]] == ["F002", "F003", "F004", "F005", "F007", "F009"] and v("SELECT note FROM anciens ORDER BY id DESC") == "3 lignes retirées"
+    f = Formulaire(lire(m), "grille").corps(); f["retire"] = f["o"][:-3]; avant = copie(); assert k.poster(m, f).status_code == 400 and copie() == avant
+    # deux onglets, ou « Précédent » : la saisie revient, rien n'est écrasé sans le dire, puis l'accord passe
+    A_, B_ = (Formulaire(lire(m), "grille").corps() for _ in range(2)); A_["c"][1] = "un"; B_["c"][2] = "deux"; assert k.poster(m, A_).status_code == 302; avant = copie(); r = k.poster(m, B_); h = r.get_data(as_text=True); assert r.status_code == 409 and copie() == avant and 'value="deux"' in h and "a changé pendant" in h
+    assert k.poster(m, Formulaire(h, "grille").corps()).status_code == 302 and octets().decode().split("\n")[1].split(";")[2] == "deux"; f = Formulaire(lire(m), "grille").corps(); f["h"][1] = "autre"; assert k.poster(m, f).status_code == 400
+    for faux in (dict(o=["1", "0"], c=["x"] * 6), dict(o=["0", "0"], c=["x"] * 6), dict(o=["", "0"], c=["x"] * 6), dict(o=["0"], c=["x"] * 2), dict(o=["999"], c=["x"] * 3), dict(o=["-1"], c=["x"] * 3)): assert k.poster(m, f | dict(h=["lame", "lecteur_1", "lecteur_2"]) | faux).status_code == 400, faux
+    # l'historique : reprendre une version, en effacer une pour de bon
+    a1 = v("SELECT min(id) FROM anciens"); assert k.poster(u, acte="revenir", ancien=a1).status_code == 302 and octets() == o0; F = {x for x, in con.execute("SELECT fichier FROM anciens")}
+    for i, in con.execute("SELECT id FROM anciens").fetchall(): assert k.poster(u, acte="effacer", ancien=i).status_code == 302
+    assert octets() == o0 and not any((d / "donnees" / x).exists() for x in F - {copie()}) and "Versions précédentes" not in lire(u) and k.poster(u, acte="effacer", ancien=a1).status_code == 404
+    # Excel par la page : un titre et une case sur deux lignes, laissés tels quels ; une autre feuille ; puis la fiche retirée emporte son historique
+    assert k.poster("/p/1/donnees", origine="fichier", nature="traitée", nom="Excel", fichier=(io.BytesIO(xl), "cas.xlsx")).status_code == 302; ex = v("SELECT max(id) FROM donnees"); e = f"/p/1/donnees/{ex}/modifier"; f = Formulaire(lire(e + "?feuille=Cas"), "grille").corps(); assert f["h"][1] == "poids\r\n(g)" and "deux\r\nlignes" in f["c"]
+    f["c"][1] = "402"; assert k.poster(e, f).status_code == 302 and v("SELECT note FROM anciens WHERE objet=?", ex) == "1 case corrigée"; T, T0 = D.lire(octets(ex), "x.xlsx"), D.lire(xl, "x.xlsx"); T0["Cas"][1][0][1] = "402"; assert T == T0 and k.lire(e + "?feuille=Rien").status_code == 404 and lire(f"/p/1/donnees/{ex}").count("Modifier cette feuille") == 2
+    F = {copie(ex), *(x for x, in con.execute("SELECT fichier FROM anciens WHERE objet=?", (ex,)))}; k.poster(f"/p/1/donnees/{ex}", acte="retirer"); assert len(F) == 2 and not v("SELECT count(*) FROM anciens WHERE objet=?", ex) and not any((d / "donnees" / x).exists() for x in F)      # sans quoi le jeu suivant, qui reprend son numéro, en hériterait
+    gros = b"a;b\n" + b"1;2\n" * 4000; k.poster("/p/1/donnees", origine="fichier", nature="traitée", nom="Gros", fichier=(io.BytesIO(gros), "gros.csv")); g_ = f"/p/1/donnees/{v('SELECT max(id) FROM donnees')}"; assert k.lire(g_ + "/modifier").location == g_ and "trop grand" in lire(g_) and "Modifier le tableau" not in lire(g_)
+    (d / "donnees" / copie(int(g_.split("/")[-1]))).unlink(); assert k.lire(g_).status_code == 200 and "sur le disque du serveur" in lire(g_) and k.lire(g_ + "/fichier").status_code == 404      # une copie perdue se dit, sans erreur 500
+
+    # --- un tableau tapé dans le texte
+    res, dis = (v("SELECT id FROM parties WHERE projet=1 AND titre=?", t) for t in ("Résultats", "Discussion")); texte = lambda: v("SELECT texte FROM versions WHERE partie=? ORDER BY n DESC", res); ecrire = lambda t: k.poster(f"/p/1/partie/{res}/ecrire", base=v("SELECT max(n) FROM versions WHERE partie=?", res), texte=t); assert f"/p/1/partie/{res}/tableau/3" in lire("/p/1/figures")
+    t = f"/p/1/partie/{res}/tableau/3"; f = Formulaire(lire(t), "grille").corps(); assert f["h"] == ["", "Lecteur 2 : bas", "Lecteur 2 : haut", "Total"] and f["c"][0] == "**Lecteur 1 : bas**"; t0 = texte(); f["c"][12:16] = ["Exclues | illisibles", "1", "2", "3"]
+    ecrire("Un paragraphe ajouté plus haut.\n\n" + t0); r = k.poster(t, f); assert r.status_code == 302 and texte() == "Un paragraphe ajouté plus haut.\n\n" + t0.replace("| **Total** | 64 | 56 | 120 |", "| **Total** | 64 | 56 | 120 |\n| Exclues \\| illisibles | 1 | 2 | 3 |") and v("SELECT note FROM versions WHERE partie=? ORDER BY n DESC", res) == "tableau : 1 ligne ajoutée"      # reconnu à son contenu
+    n = v("SELECT count(*) FROM versions"); r = k.poster(t, f); h = r.get_data(as_text=True); assert r.status_code == 409 and v("SELECT count(*) FROM versions") == n and "Exclues | illisibles" in h and "recopie-la" in h; t = f"/p/1/partie/{res}/tableau/4"; f = Formulaire(lire(t), "grille").corps(); ecrire(texte().replace("| 54 |", "| 55 |")); f["c"][2] = "14"; r = k.poster(t, f); assert r.status_code == 409 and "| 14 |" not in texte()
+    f = Formulaire(r.get_data(as_text=True), "grille").corps(); f["h"][3] = "Tout"; assert k.poster(t, f).status_code == 302 and "| 54 | 14 | 67 |" in texte() and "| Tout |" in texte() and "|---|---|---|---|" in texte() and k.lire(f"/p/1/partie/{res}/tableau/1").status_code == k.lire(f"/p/1/partie/{res}/tableau/99").status_code == 404
+    # tiré d'un jeu ou d'un calcul : ses données d'abord
+    assert k.poster(u, acte="tableau", partie=dis, feuille="", colonne=[0, 1], titre="Tiré").status_code in (302, 400); ac = v("SELECT id FROM donnees WHERE projet=1 AND nom LIKE 'Accord%'"); assert k.poster(f"/p/1/donnees/{ac}", acte="tableau", partie=dis, feuille="", colonne=[0, 1, 2], titre="Tiré").status_code == 302 and k.poster("/p/1/stats/1", quoi="tableau", partie=dis).status_code == 302
+    B = A.blocs(v("SELECT texte FROM versions WHERE partie=? ORDER BY n DESC", dis)); ti, ts = (next(i for i, b in enumerate(B) if f"tbl:{x}" in b) + 1 for x in ("d-accord", "stat-1")); ou = f"/p/1/partie/{dis}/tableau/"; assert k.lire(ou + str(ti)).location == f"/p/1/donnees/{ac}/modifier" and k.lire(ou + str(ts)).location == m and lire("/p/1/figures").count("Modifier les données") == 2
+    emp = lambda b: hashlib.sha256(b.encode()).hexdigest()[:16]; C_ = A.donnees.cases_md(B[ti].split("\n")[0]); assert k.poster(ou + str(ti), avant=emp(B[ti]), h=C_, o=["0"], c=["x"] * len(C_)).status_code == 409
+    f = Formulaire(lire(f"/p/1/donnees/{ac}/modifier"), "grille").corps(); f["c"][2] = "60"; k.poster(f"/p/1/donnees/{ac}/modifier", f); assert "Refaire ce tableau" in lire(f"/p/1/donnees/{ac}") and "ont changé depuis" in A.Markup(lire("/p/1")).unescape()
+
+    # --- une image change, sa clé et sa place restent
+    ecrire(texte() + "\n\n![Ma légende](fig:dessin-1)"); im = lambda c: con.execute("SELECT * FROM images WHERE projet=1 AND cle=?", (c,)).fetchone(); v0 = im("dessin-1"); b0 = k.lire("/p/1/figure/dessin-1").data; n = v("SELECT count(*) FROM images"); r = k.poster("/p/1/figures", remplace="dessin-1", um="0,3", image=(io.BytesIO(png("green")), "x.png"), source="/voir/" + "a" * 20 + "?x=1&y=2&w=3&h=4&f=40.0,400.0&dessus=1.2")
+    v1 = im("dessin-1"); assert r.location == "/p/1/figures?ajoutee=dessin-1&remplacee=1" and v("SELECT count(*) FROM images") == n and v1["id"] == v0["id"] and v1["um_px"] == .3 and v1["source"].endswith("dessus=1.2") and k.lire("/p/1/figure/dessin-1").data == png("green"); a = v("SELECT id FROM anciens WHERE genre='images'"); assert k.lire(f"/p/1/figure/dessin-1?ancien={a}").data == b0 and "refaite dans Ocularium" in lire("/p/1/figures")
+    assert Client("l").lire(f"/p/1/figure/dessin-1?ancien={a}").status_code == 403 and Client("l").lire("/p/1/figure/dessin-1").status_code == 200 and k.lire(f"/p/1/figure/dessin-2?ancien={a}").status_code == 404; k.poster("/p/1/figures", acte="revenir", cle="dessin-1", ancien=a); assert k.lire("/p/1/figure/dessin-1").data == b0 and im("dessin-1")["um_px"] == v0["um_px"]
+    k.poster("/p/1/stats/1", quoi="figure", partie=dis); assert k.poster("/p/1/figures", remplace="stat-1", image=(io.BytesIO(png("green")), "x.png")).location.endswith("souci=remplace") and k.poster("/p/1/figures", remplace="rien", image=(io.BytesIO(png("green")), "x.png")).location.endswith("souci=remplace") and k.poster("/p/1/figures", remplace="dessin-1", image=(io.BytesIO(b"non"), "x.png")).location.endswith("souci=image")
+    o_ = {f"o{im(c)['id']}": i for i, c in enumerate(("dessin-1", "dessin-2"), 1)}; assert k.poster("/p/1/planche", o_ | dict(cle="pl")).status_code == 302; con.execute("UPDATE images SET quand='2026-01-01T00:00:00' WHERE cle='pl'"); con.commit(); assert "a changé depuis" in lire("/p/1/figures"); n = v("SELECT count(*) FROM images")
+    assert k.poster("/p/1/planche", o_ | dict(refaire="pl", colonnes=1)).location == "/p/1/figures?ajoutee=pl&remplacee=1" and v("SELECT count(*) FROM images") == n and json.loads(im("pl")["recette"])["colonnes"] == 1 and "a changé depuis" not in lire("/p/1/figures")
+
+    # --- la sauvegarde emporte l'historique, une copie d'avant la version 11 se vérifie encore ; la thèse fictive remise à neuf n'en garde rien
+    import sauvegarde; X = sauvegarde.attendus(d / "t.db")[0]; A_ = {(g_, x) for g_, x in con.execute("SELECT genre, fichier FROM anciens")}; assert {g_ for g_, _ in A_} == {"donnees", "images"} and {("donnees" if g_ == "donnees" else "figures", x) for g_, x in A_} <= X
+    c2 = sqlite3.connect(d / "v10.db"); con.backup(c2); c2.execute("DROP TABLE anciens"); c2.commit(); c2.close(); assert sauvegarde.attendus(d / "v10.db")[0] < X; con.execute("UPDATE projets SET demo=1 WHERE id=1"); con.commit(); maquette.semer(con); assert not v("SELECT count(*) FROM anciens")
+    return "fichiers, grille, texte, images, historique"
 
 
 @famille

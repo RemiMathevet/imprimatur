@@ -523,7 +523,9 @@ assert V.poster("/p/1/donnees", nom="Rempl", nature="traitée", origine="fichier
 dv = A.Path(dd / "visites"); r_v = V.lire("/p/1/donnees").get_data(as_text=True); did_ = int(re.findall(r'/p/1/donnees/(\d+)"><b>Rempl</b>', r_v)[-1])
 assert V.poster(f"/p/1/donnees/{did_}", acte="remplacer", fichier=(io.BytesIO(b"a;b\n1;2\n"), "26P1234.csv")).status_code == 400
 anc_ = list(dv.glob("*/donnees/*.csv")); assert V.poster(f"/p/1/donnees/{did_}", acte="remplacer", fichier=(io.BytesIO(xb.getvalue()), "neuf.xlsx")).status_code == 302
-assert "neuf.xlsx" in V.lire(f"/p/1/donnees/{did_}").get_data(as_text=True) and "score" in V.lire(f"/p/1/donnees/{did_}").get_data(as_text=True) and len(list(dv.glob("*/donnees/*.csv"))) == len(anc_) - 1
+assert "neuf.xlsx" in V.lire(f"/p/1/donnees/{did_}").get_data(as_text=True) and "score" in V.lire(f"/p/1/donnees/{did_}").get_data(as_text=True) and len(list(dv.glob("*/donnees/*.csv"))) == len(anc_) and "Versions précédentes" in V.lire(f"/p/1/donnees/{did_}").get_data(as_text=True)      # en démonstration, une petite version précédente se garde, une grosse non
+for x_ in (b"a;b\n" + b"1;2\n" * 300_000, b"a;b\n3;4\n"): assert V.poster(f"/p/1/donnees/{did_}", acte="remplacer", fichier=(io.BytesIO(x_), "gros.csv")).status_code == 302
+assert not [f for f in dv.glob("*/donnees/*.csv") if f.stat().st_size > 1 << 20]
 assert V.poster("/p/1/references", acte="retirer", ref="pas-un-entier").status_code == 302
 assert V.lire(f"/p/{n_}/permis.docx").status_code == 404
 # multi-hôtes : cookies Secure, Origin accepté et lien d'invitation sans espace

@@ -1,10 +1,12 @@
 """Jeux de données : lire un tableau, en prendre l'empreinte, refuser les colonnes nominatives. Rien ici ne modifie un fichier du service."""
-import csv, hashlib, http.client, io, ipaddress, json, re, socket, unicodedata, urllib.parse, urllib.request, zipfile
-from datetime import datetime
+import csv, hashlib, http.client, io, ipaddress, itertools, json, re, socket, unicodedata, urllib.parse, urllib.request, zipfile
+from copy import copy
+from datetime import date, datetime
 from pathlib import Path
 
 TABLEAUX = ("csv", "tsv", "xlsx", "json")
 IMAGES = ("png", "jpg", "jpeg"); VUES = IMAGES + ("tif", "tiff", "dcm", "svs", "ndpi", "mrxs")      # ce qui se dépose, ce qu'Ocularium sait ouvrir
+GRILLE = ("csv", "tsv", "xlsx"); GRILLE_CASES, GRILLE_SIGNES = 6000, 200_000      # ce qui se corrige à l'écran, et jusqu'où ; au-delà, un tableur fait mieux
 LU_MAX, EMPREINTE_MAX, FICHIERS_MAX, LIGNES_MAX, CASES_MAX = 40 << 20, 1 << 30, 100_000, 1_000_000, 2_000_000      # au-delà de 1 Go, seules la taille et la date font foi
 COLONNES = re.compile(r"(nom|noms|prenoms?|(nom|prenom|name) (de |du |d |of )?(la |the )?(patiente?|mere|pere|naissance|famille|usage|usuel|jeune fille|enfant)|patient name|(first|last|sur|full|family|given|maiden) ?names?|identite|"
                       r"(date (de )?)?naissance|ne ?e? le|ddn|dob|date of birth|birth ?dates?|ipp|nip|nda|iep|nir|insee?|(numero|num|no|n) (de |d )?(securite sociale|secu|dossier|sejour|examen|cas|cr|compte rendu|prelevement)|securite sociale|"
@@ -32,6 +34,9 @@ def bornees(L, large=None, deja=None):
 def _texte(octets):
     try: return octets.decode("utf-8-sig")
     except UnicodeDecodeError: return octets.decode("cp1252")
+
+
+def _sep(t, nom): return "\t" if ext(nom) == "tsv" else max(";,\t|", key=t.split("\n", 1)[0].count)
 
 
 def _feuilles(x, cle=""):
@@ -67,7 +72,7 @@ def lire(octets, nom):
                 x = json.loads(t)
                 if isinstance(x, list) and x and all(isinstance(y, dict) for y in x): C = list(dict.fromkeys(k for y in x for k in y)); list(bornees(x, len(C))); return {"": (C, [[case(y.get(k)) if not isinstance(y.get(k), (dict, list)) else json.dumps(y[k], ensure_ascii=False) for k in C] for y in x])}
                 return {"": (list(dict.fromkeys(_cles(x))), [])}
-            sep = "\t" if e == "tsv" else max(";,\t|", key=t.split("\n", 1)[0].count); F = {"": list(bornees(L for _, L in zip(range(LIGNES_MAX), csv.reader(io.StringIO(t, newline=""), delimiter=sep))))}      # compté ligne à ligne : quarante Mo de séparateurs ne sont pas tous dépliés avant d'être refusés
+            sep = _sep(t, nom); F = {"": list(bornees(L for _, L in zip(range(LIGNES_MAX), csv.reader(io.StringIO(t, newline=""), delimiter=sep))))}      # compté ligne à ligne : quarante Mo de séparateurs ne sont pas tous dépliés avant d'être refusés
     except Refus: raise
     except Exception as x: raise Refus(f"Fichier illisible ({type(x).__name__}).")
     out = {}
@@ -97,6 +102,72 @@ def sain(octets, nom):
         N += [k for k, V in K.items() if k not in N and nominatives({"": ([k], [[v] for v in V])})]
     if N: raise Refus(f"Colonnes nominatives : {', '.join(N[:6])}. Retire-les, ou déclare ces données « nominatives » : seul leur chemin sera noté.")
     return T
+
+
+# --- corriger un petit tableau à l'écran
+NOMBRE = re.compile(r"-?(0|[1-9]\d{0,14})([.,]\d{1,15})?")
+AILLEURS = " Corrige-le dans ton tableur, puis remplace le fichier."
+
+
+def tient(T): return sum(len(C) * (len(L) + 1) for C, L in T.values()) <= GRILLE_CASES and sum(len(v) for C, L in T.values() for l in (C, *L) for v in l) <= GRILLE_SIGNES
+
+
+def _typer(v, m):
+    """Ce qui a été tapé, dans le type de la case modèle : « 007 » reste un texte, « 1,5 » devient un nombre, une date reste une date."""
+    if not v or isinstance(m, str): return v or None
+    for f in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d", "%d/%m/%Y") if isinstance(m, date) else ():
+        try: return datetime.strptime(v, f)
+        except ValueError: pass
+    return float(v.replace(",", ".")) if NOMBRE.fullmatch(v) else v
+
+
+def _xlsx(octets, feuille, lignes):
+    """(classeur corrigé, lignes telles qu'elles s'y lisent). Seules les cases changées sont touchées : types, mises en forme et autres feuilles restent."""
+    import openpyxl
+    with zipfile.ZipFile(io.BytesIO(octets)) as z:
+        if sum(i.file_size for i in z.infolist()) > 30 << 20: raise Refus("Ce classeur est trop gros pour être corrigé ici." + AILLEURS)
+    wb = openpyxl.load_workbook(io.BytesIO(octets)); ws = wb[feuille]
+    if any(c.data_type == "f" for f in wb.worksheets for l in f.iter_rows() for c in l): raise Refus("Ce classeur contient des formules : corrigé ici, leurs résultats seraient perdus." + AILLEURS)
+    if ws.merged_cells.ranges: raise Refus("Cette feuille contient des cases fusionnées." + AILLEURS)
+    R = [l[0].row for l in ws.iter_rows() if any(case(c.value) for c in l)]; tete, R = R[0], R[1:]; bas = max(R, default=tete); lu = []
+    for o, l in lignes:
+        r = R[o] if o is not None else (bas := bas + 1); lu.append([])
+        for j, v in enumerate(l, 1):
+            m = ws.cell(r if o is not None else R[-1] if R else tete, j); x = m.value if R else None      # une ligne neuve prend les types et la mise en forme de la dernière
+            if o is None or case(x) != v:
+                c = ws.cell(r, j, _typer(v, x)); x = c.value
+                if c.data_type == "f": c.data_type = "s"      # « =A1 » tapé ici est un texte
+                if o is None and R: c._style = copy(m._style)
+            lu[-1].append(case(x))
+    for r in sorted(set(R) - {R[o] for o, _ in lignes if o is not None}, reverse=True): ws.delete_rows(r)
+    s = io.BytesIO(); wb.save(s); return s.getvalue(), lu
+
+
+def recrire(octets, nom, feuille, lignes):
+    """Le même fichier, où cette feuille porte ces lignes : [(rang d'origine ou None, cases)], les anciennes dans l'ordre puis les neuves. Relu avant d'être rendu : rien d'autre n'a bougé, ou Refus."""
+    T = lire(octets, nom)
+    try:
+        if ext(nom) == "xlsx": neuf, lu = _xlsx(octets, feuille, lignes)
+        else:
+            t = _texte(octets); s = io.StringIO(); lu = [l for _, l in lignes]; csv.writer(s, delimiter=_sep(t, nom), lineterminator="\r\n" if "\r\n" in t else "\n").writerows([T[feuille][0], *lu])
+            try: octets.decode("utf-8"); code = "utf-8-sig" if octets[:3] == b"\xef\xbb\xbf" else "utf-8"
+            except UnicodeDecodeError: code = "cp1252"
+            try: neuf = s.getvalue().encode(code)
+            except UnicodeEncodeError: neuf = s.getvalue().encode("utf-8-sig")      # un « ≥ » tapé dans un vieux fichier Windows
+        pareil = lambda A, B: len(A) == len(B) and all(x == y for a, b in zip(A, B) for x, y in itertools.zip_longest(a, b, fillvalue="")); N = lire(neuf, nom)      # des colonnes vides à droite peuvent disparaître
+        if N.keys() != T.keys() or not all(pareil(lu if f == feuille else T[f][1], N[f][1]) and N[f][0] == T[f][0][:len(N[f][0])] for f in T): raise ValueError("relu autrement")
+    except Refus: raise
+    except Exception as x: raise Refus(f"Ce fichier ne se réécrit pas à l'identique ({type(x).__name__})." + AILLEURS)
+    return neuf
+
+
+def ligne_md(l): return "| " + " | ".join(re.sub(r"\s+", " ", v).replace("|", "\\|").strip() for v in l) + " |"
+
+
+def cases_md(l, n=None):
+    """Les cases d'une ligne de tableau Markdown, complétées ou coupées à n, comme à l'affichage."""
+    l = l.strip().removeprefix("|"); l = l[:-1] if l.endswith("|") and not l.endswith("\\|") else l
+    c = [x.strip().replace("\\|", "|") for x in re.split(r"(?<!\\)\|", l)]; return c if n is None else (c + [""] * n)[:n]
 
 
 def image(octets):
@@ -189,7 +260,7 @@ def mesurer(p, empreinte=True):
 
 
 def markdown(T, feuille, colonnes, n):
-    C, L = T[feuille]; I = [i for i in colonnes if 0 <= i < len(C)]; net = lambda v: re.sub(r"\s+", " ", v).replace("|", "\\|").strip()
+    C, L = T[feuille]; I = [i for i in colonnes if 0 <= i < len(C)]
     if not I: raise Refus("Choisis au moins une colonne.")
     if len(L) > n: raise Refus(f"{len(L)} lignes : un tableau de manuscrit en porte {n} au plus. Dépose plutôt le tableau résumé, « traité », issu de celui-ci.")
-    return "\n".join("| " + " | ".join(x) + " |" for x in ([net(C[i]) for i in I], ["---"] * len(I), *([net(l[i]) for i in I] for l in L)))
+    return "\n".join(ligne_md(x) for x in ([C[i] for i in I], ["---"] * len(I), *([l[i] for i in I] for l in L)))

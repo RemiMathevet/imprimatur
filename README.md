@@ -8,7 +8,7 @@ Suivi de thèse et d'article pour un service : écrire, relire, tenir les délai
 
 - **Écriture** en Markdown, une page par partie, toutes les versions gardées, brouillon local si le réseau coupe.
 - **Relecture** sur le modèle des PR : le directeur commente un paragraphe ou propose une correction, rend le tout en un seul mail ; l'interne accepte, traite ou refuse avec un motif. Une validation porte sur une version : elle tombe si le texte change.
-- **Figures et tableaux** numérotés seuls, légendes dans le texte, images gardées en pleine résolution. **Planches** : plusieurs images en panneaux A, B, C, avec une barre d'échelle calculée pour chacune ; aucune n'est réduite, et la planche peut se refaire.
+- **Figures et tableaux** numérotés seuls, légendes dans le texte, images gardées en pleine résolution. **Planches** : plusieurs images en panneaux A, B, C, avec une barre d'échelle calculée pour chacune ; aucune n'est réduite, et la planche peut se refaire. Une image se **remplace** sans toucher au texte : clé, légende et numéro restent, l'ancienne va dans son historique.
 - **Sigles** relevés dans le texte : jamais développé, développé trop tard ou deux fois.
 - **Calendrier** à rebours depuis la fin de la phase 2, avec alertes et marge estimée.
 - **Références** : import et synchronisation Zotero (lecture seule), contrôle de l'existence, des rétractations et des écarts chez Crossref. Avec un modèle local, la page « Ce que disent les articles cités » compare chaque phrase à l'article qu'elle cite (article entier s'il est en accès libre, sinon résumé) : autre sujet, ne le dit pas, pas vérifiable, soutient. Le passage montré est retrouvé mot pour mot dans l'article par le code, et une personne tranche.
@@ -36,6 +36,8 @@ Une fiche par jeu : brut ou traité, d'où il vient, taille, empreinte SHA-256, 
 - **chemin sur le serveur** ou **adresse web, IP** : ouverts seulement si l'administrateur a déclaré le dossier ou l'adresse, sinon notés sans être ouverts. Une adresse s'écrit sans identifiant ni paramètre (rien après « ? ») : un jeton d'accès irait sinon dans le manifeste. « Vérifier » dit si le fichier a changé ;
 - **nominatives** : seul le chemin sur la machine locale est noté, visible de l'auteur. Le fichier n'est jamais ouvert et le chemin ne sort dans aucun export.
 
+**Corriger une case ou ajouter un cas se fait à l'écran** : la fiche d'un petit CSV, TSV ou Excel (6 000 cases au plus) s'ouvre en grille, où l'on tape, retire des lignes ou colle des cases copiées d'un tableur. Chaque enregistrement est une nouvelle copie figée ; l'ancienne reste dans l'historique de la fiche, avec qui, quand et pourquoi, et peut être reprise ou effacée. D'un classeur Excel, seules les cases changées sont touchées ; s'il contient des formules ou des cases fusionnées, il est à corriger dans le tableur. Les tableaux tapés dans le texte se modifient de la même façon, depuis « Figures ».
+
 Un petit jeu devient un tableau du manuscrit ; si les données changent, le tableau est signalé et se refait d'un geste. L'export en archive porte un manifeste, et la page propose un brouillon de « Data availability ». Un fichier dont une colonne ressemble à un nom, une date de naissance, un numéro de dossier ou d'examen est refusé : c'est un garde-fou, pas une garantie.
 
 ## Statistiques
@@ -51,7 +53,7 @@ Tests : t de Welch, Mann-Whitney avec Hodges-Lehmann, t apparié, Wilcoxon, chi�
 
 ## Lames, photos, radios
 
-Relié à Ocularium, une visionneuse à part (pas encore publiée), Imprimatur lui sert de porte et de source : une seule connexion pour les deux, et « Voir dans Ocularium » sur chaque jeu qui contient des images. Rien n'est copié : la visionneuse demande à chaque page ce que le compte a le droit de voir. Une région qu'on y choisit revient en figure du manuscrit, avec ses µm par pixel et un lien vers sa place sur la lame. Les données nominatives ne lui sont jamais transmises.
+Relié à Ocularium, une visionneuse à part (pas encore publiée), Imprimatur lui sert de porte et de source : une seule connexion pour les deux, et « Voir dans Ocularium » sur chaque jeu qui contient des images. Rien n'est copié : la visionneuse demande à chaque page ce que le compte a le droit de voir. Une région qu'on y choisit revient en figure du manuscrit, avec ses µm par pixel et un lien vers sa place sur la lame ; elle se reprend de là, avec ses flèches et ses lettres, et la nouvelle prend la place de l'ancienne. Les données nominatives ne lui sont jamais transmises.
 
 `--ocularium https://ocularium.exemple` crée la clé partagée, `liaison.key`, à côté de la base. Les deux services tournent sur la même machine.
 
@@ -78,7 +80,7 @@ Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien 
     python test_sauvegarde.py              # copies coupées net, retour, mails par un serveur SMTP fabriqué
     python test_bases.py                   # livres du service, par un serveur MCP fabriqué
     ./test_installation.sh                 # suit INSTALLER.md avec Docker, puis efface tout
-    python test_solidite.py                # droits, audit, concurrence, interruption, Word, exports ; un nom pour une seule famille
+    python test_solidite.py                # droits, audit, tableaux, concurrence, interruption, Word, exports ; un nom pour une seule famille
 
 `--auth-db auth.db`, facultatif : les administrateurs d'un autre site entrent avec leur mot de passe et leur TOTP, table `users(username, password, salt, role, active, totp_secret)`. Un administrateur peut jouer chaque rôle de la thèse fictive.
 `--racine-donnees /srv/donnees` : dossier où l'administrateur peut ouvrir des lectures à l'onglet Données.

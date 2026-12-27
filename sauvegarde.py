@@ -34,7 +34,8 @@ def attendus(base):
     c = sqlite3.connect(f"file:{base}?mode=ro", uri=True)
     try:
         if (x := c.execute("PRAGMA integrity_check").fetchone()[0]) != "ok": raise ValueError("copie de la base abîmée : " + x[:80])
-        return {("figures", f) for f, in c.execute("SELECT DISTINCT fichier FROM images")} | {("donnees", f) for f, in c.execute("SELECT DISTINCT copie FROM donnees WHERE copie IS NOT NULL")}, c.execute("SELECT count(*) FROM projets").fetchone()[0]
+        A = {("donnees" if g == "donnees" else "figures", f) for g, f in c.execute("SELECT DISTINCT genre, fichier FROM anciens")} if c.execute("SELECT 1 FROM sqlite_master WHERE name='anciens'").fetchone() else set()      # une copie d'avant la version 11 n'a pas d'historique
+        return A | {("figures", f) for f, in c.execute("SELECT DISTINCT fichier FROM images")} | {("donnees", f) for f, in c.execute("SELECT DISTINCT copie FROM donnees WHERE copie IS NOT NULL")}, c.execute("SELECT count(*) FROM projets").fetchone()[0]
     finally: c.close()
 
 

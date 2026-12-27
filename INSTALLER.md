@@ -89,7 +89,7 @@ Le service écoute sur `127.0.0.1:5103` ; mettre devant un proxy HTTPS qui trans
 
 **Journaux.** Les accès et les erreurs vont sur la sortie du service : `docker compose logs imprimatur`, ou `journalctl -u imprimatur` sans Docker. Les liens de lecture y sont masqués. Le service ne les efface pas : leur durée se règle dans Docker ou journald.
 
-**Ce qui est gardé.** Une session dure sept jours, un appareil reste reconnu trente jours, un essai raté compte un quart d'heure, un lien de lecture vaut de 7 à 90 jours. Les copies de sauvegarde : quatorze jours, puis une par mois pendant un an. Le reste, versions, commentaires, journal de l'IA et mails, n'est jamais effacé par le service : c'est au service hospitalier de dire combien de temps il le garde.
+**Ce qui est gardé.** Une session dure sept jours, un appareil reste reconnu trente jours, un essai raté compte un quart d'heure, un lien de lecture vaut de 7 à 90 jours. Les copies de sauvegarde : quatorze jours, puis une par mois pendant un an. Une donnée ou une image remplacée reste dans l'historique de sa fiche jusqu'à ce qu'on l'y efface. Le dossier de sauvegarde, lui, garde sans limite chaque image et chaque donnée qu'il a copiées : un fichier à faire disparaître est aussi à effacer dans ses dossiers `figures/` et `donnees/`. Le reste, versions du texte, commentaires, journal de l'IA et mails, n'est jamais effacé par le service : c'est au service hospitalier de dire combien de temps il le garde.
 
 ## Avant d'ouvrir
 

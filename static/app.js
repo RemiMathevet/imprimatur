@@ -6,6 +6,7 @@ document.addEventListener("click", e => document.querySelectorAll(".menu[open]")
 document.addEventListener("keydown", e => e.key === "Escape" && document.querySelectorAll(".menu[open]").forEach(m => { m.open = false; $("summary", m).focus(); }));
 if ($("[data-recharge]")) { let saisi = false; addEventListener("input", () => saisi = true); setInterval(() => saisi || document.activeElement?.matches("input,textarea,select") || location.reload(), 5000); } // jamais sous les doigts de quelqu'un qui remplit un formulaire
 document.addEventListener("keydown", e => { if (e.target.matches?.("select[data-figure],select[data-cite]") && /^Arrow(Up|Down)$/.test(e.key) && !e.altKey && e.target.showPicker) { e.preventDefault(); e.target.showPicker(); } }); // ces menus agissent dès qu'on choisit : au clavier, la flèche ouvre la liste au lieu de choisir à chaque pas
+document.addEventListener("click", e => { const b = e.target.closest("[data-confirme]"); if (b && !confirm(b.dataset.confirme)) e.preventDefault(); }); // ce qui ne se rattrape pas
 document.addEventListener("click", e => { const b = e.target.closest("[data-propose]"); if (b) $(`[name="${b.dataset.propose}"]`).value = b.textContent; });
 document.addEventListener("click", e => { const c = e.target.closest("[data-copie]"); if (c) { c.select(); navigator.clipboard?.writeText(c.value).catch(() => {}); } });
 // un lien qui prépare un fichier : le menu se referme et la page dit, en haut, que le fichier arrive
@@ -46,6 +47,22 @@ if (depot) for (const [t, on] of [["dragover", 1], ["dragleave", 0], ["drop", 0]
   e.preventDefault(); depot.classList.toggle("dessus", !!on);
   if (t === "drop" && e.dataTransfer.files.length) $("input[type=file]", depot).files = e.dataTransfer.files;
 });
+
+// un petit tableau à corriger : lignes en plus, collage depuis un tableur, Entrée descend d'une case au lieu d'enregistrer
+const gr = $("#grille");
+if (gr) {
+  const corps = $("tbody", gr), plus = $("[data-ligne]", gr), dit = $("#etat"), vierge = corps.lastElementChild.cloneNode(true); let sale = "sale" in gr.dataset;
+  const cases = tr => [...tr.querySelectorAll("[name=c]")], ajouter = () => { const tr = vierge.cloneNode(true); corps.append(tr); return tr; };
+  plus.hidden = false; plus.addEventListener("click", () => { const libre = [...corps.rows].findLastIndex(r => r.querySelector("[name=retire]") || cases(r).some(c => c.value)) + 1; cases(corps.rows[libre] || ajouter())[0].focus(); });
+  gr.addEventListener("keydown", e => { if (e.key !== "Enter" || !/^[ch]$/.test(e.target.name) || e.target.tagName === "TEXTAREA") return; e.preventDefault(); const tr = e.target.closest("tr"); if (e.target.name === "c") cases(tr.nextElementSibling || ajouter())[cases(tr).indexOf(e.target)].focus(); });
+  gr.addEventListener("paste", e => {
+    const t = e.clipboardData.getData("text/plain").replace(/\r/g, "").replace(/\n$/, ""); if (e.target.name !== "c" || !(e.target.tagName === "TEXTAREA" ? /\t/ : /[\t\n]/).test(t)) return;
+    e.preventDefault(); let tr = e.target.closest("tr"), trop = 0; const i = cases(tr).indexOf(e.target);
+    for (const l of t.split("\n")) { tr ||= ajouter(); const K = cases(tr); l.split("\t").forEach((v, j) => K[i + j] ? K[i + j].value = v.trim() : trop = Math.max(trop, i + j + 1 - K.length)); tr = tr.nextElementSibling; }
+    sale = true; dit.textContent = trop ? `Collé, sauf ${trop} colonne${trop > 1 ? "s" : ""} qui dépasse${trop > 1 ? "nt" : ""} du tableau.` : "Collé. Rien n’est enregistré avant le bouton."; dit.className = trop ? "alerte att" : "doux";
+  });
+  gr.addEventListener("input", () => sale = true); gr.addEventListener("submit", () => sale = false); addEventListener("beforeunload", e => sale && e.preventDefault());
+}
 
 const ed = $("#editeur");
 if (ed) {
