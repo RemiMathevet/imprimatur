@@ -54,7 +54,7 @@ Tests : t de Welch, Mann-Whitney avec Hodges-Lehmann, t apparié, Wilcoxon, chi�
 
 ## Lames, photos, radios
 
-Relié à Ocularium, une visionneuse à part (pas encore publiée), Imprimatur lui sert de porte et de source : une seule connexion pour les deux, et « Voir dans Ocularium » sur chaque jeu qui contient des images. Rien n'est copié : la visionneuse demande à chaque page ce que le compte a le droit de voir. Une région qu'on y choisit revient en figure du manuscrit, avec ses µm par pixel et un lien vers sa place sur la lame ; elle se reprend de là, avec ses flèches et ses lettres, et la nouvelle prend la place de l'ancienne. Les données nominatives ne lui sont jamais transmises.
+Relié à Ocularium, une visionneuse à part (pas encore publiée), Imprimatur lui sert de porte et de source : une seule connexion pour les deux, et « Voir dans Ocularium » sur chaque jeu qui contient des images, « Annoter l'image » sous chaque figure pour encadrer, flécher ou écrire dessus (l'original reste, les marques se reprennent ; un calcul ou une planche s'annote en copie). Rien n'est copié : la visionneuse demande à chaque page ce que le compte a le droit de voir. Une région qu'on y choisit revient en figure du manuscrit, avec ses µm par pixel et un lien vers sa place sur la lame ; elle se reprend de là, avec ses flèches et ses lettres, et la nouvelle prend la place de l'ancienne. Les données nominatives ne lui sont jamais transmises.
 
 `--ocularium https://ocularium.exemple` crée la clé partagée, `liaison.key`, à côté de la base. Les deux services tournent sur la même machine.
 

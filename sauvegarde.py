@@ -35,7 +35,9 @@ def attendus(base):
     try:
         if (x := c.execute("PRAGMA integrity_check").fetchone()[0]) != "ok": raise ValueError("copie de la base abîmée : " + x[:80])
         A = {("donnees" if g == "donnees" else "figures", f) for g, f in c.execute("SELECT DISTINCT genre, fichier FROM anciens")} if c.execute("SELECT 1 FROM sqlite_master WHERE name='anciens'").fetchone() else set()      # une copie d'avant la version 11 n'a pas d'historique
-        return A | {("figures", f) for f, in c.execute("SELECT DISTINCT fichier FROM images")} | {("donnees", f) for f, in c.execute("SELECT DISTINCT copie FROM donnees WHERE copie IS NOT NULL")}, c.execute("SELECT count(*) FROM projets").fetchone()[0]
+        for f, s in c.execute(f"SELECT fichier, {'source' if c.execute("SELECT 1 FROM pragma_table_info('images') WHERE name='source'").fetchone() else 'NULL'} FROM images"):
+            A |= {("figures", f)} | ({("figures", m[1])} if (m := re.match(r"/figure/([\w-]+\.\w+)\?", s or "")) else set())      # et l'image d'où part une figure annotée
+        return A | {("donnees", f) for f, in c.execute("SELECT DISTINCT copie FROM donnees WHERE copie IS NOT NULL")}, c.execute("SELECT count(*) FROM projets").fetchone()[0]
     finally: c.close()
 
 
