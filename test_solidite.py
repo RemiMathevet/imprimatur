@@ -110,7 +110,9 @@ def droits():
         # mener le projet : interne et directeur
         *[("POST", "/p/1/calendrier", f, "id") for f in (dict(acte="dates", visee="2030-05-31", limite="2030-10-31"), dict(acte="fait", jalon=un("jalons")), dict(acte="mail"))], ("POST", "/p/1/tache", dict(texte="x"), "id"), ("POST", "/p/1/archiver", {}, "id"), ("POST", "/p/1/envoyer", dict(vers=1, fmt="html"), "id"),
         *[("POST", "/p/1/permis", f, "id") for f in (dict(acte="membre", nom="Pr X", qualite="PU-PH", role="membre"), dict(acte="retirer", membre=un("jury")), dict(acte="piece", piece="signe"))],
-        *[("POST", "/p/1/proprietes", f, "id") for f in (dict(acte="titre", titre="T", langue="fr"), dict(acte="membre", nom="N", role="relecteur", compte="autre"), dict(acte="retirer", membre=M["lou"]), dict(acte="partie", titre="Annexe"), dict(acte="couper", lien=un("liens")))], ("POST", "/p/1/proprietes", dict(acte="lien", nom="Pr", jours="15"), "id", 200),
+        *[("POST", "/p/1/proprietes", f, "id") for f in (dict(acte="titre", titre="T", langue="fr"), dict(acte="membre", nom="N", role="relecteur", compte="autre"), dict(acte="retirer", membre=M["lou"]), dict(acte="couper", lien=un("liens")))],
+        *[("POST", "/p/1/plan", dict(partie=pa) | f, "id") for f in (dict(acte="descendre"), dict(acte="renommer", titre="T"), dict(acte="apres", titre="Annexe"))], *[("POST", "/p/1/plan", dict(partie=pa, n=v("SELECT max(n) FROM versions WHERE partie=?", pa)) | f, "i") for f in (dict(acte="dedans", titre="T"),)],
+        *[("POST", "/p/1/plan", dict(partie=P["Matériel et méthodes"], n=v("SELECT max(n) FROM versions WHERE partie=?", P["Matériel et méthodes"]), rang=1) | f, "i") for f in (dict(acte="monter"), dict(acte="descendre"), dict(acte="renommer", titre="T"))], ("POST", "/p/1/proprietes", dict(acte="lien", nom="Pr", jours="15"), "id", 200),
         ("POST", "/p/1/ia", dict(acte="retenir", regle=regle), "id"), ("POST", "/p/1/ia", dict(A.FORME, acte="forme"), "id"), ("POST", "/p/1/ia", dict(acte="guide", texte="Arial 11"), "id", 409), ("POST", "/p/1/appuis", dict(acte="autoriser", hote="x"), "i", 409), ("POST", "/p/1/appuis", dict(acte="retirer"), "id"), ("POST", "/p/1/appuis", dict(appui=un("appuis"), decision="bonne"), "id"), ("POST", "/p/1/appuis", dict(acte="lire"), "id", 409),
         ("POST", "/p/1/stats", dict(critere="Le poids"), "id"),
         # sans rien écrire : aperçu, contrôle des références
@@ -316,7 +318,8 @@ def interruption():
     GESTES = {"enregistrer une partie": ("i", f"/p/1/partie/{dis}/ecrire", lambda: dict(base=n(dis), texte="Neuf.")), "accepter une correction en répondant": ("i", f"/p/1/commentaire/{ouvert}", lambda: dict(acte="accepter", texte="Merci.")),
               "rendre une relecture": ("r", f"/p/1/relecture/{att}/rendre", lambda: dict(avis="reprendre", resume="À revoir.")), "demander une relecture": ("i", f"/p/1/partie/{dis}/relecture", lambda: dict(relecteur=alex)), "tirer un tableau": ("i", f"/p/1/donnees/{did}", lambda: dict(acte="tableau", partie=res, feuille="", colonne=[0, 1], titre="T")),
               "reprendre un manuscrit entier": ("i", "/p/1/retour", lambda: {"acte": "reprendre", "retour": 50, "refs": 1, "donnee:calcul.csv": 1, f"partie{P['Introduction']}": n(P["Introduction"]), f"partie{dis}": n(dis), "neuve2": 0}),
-              "verser un manuscrit neuf": ("i", "/nouveau", lambda: dict(genre="these", langue="fr", role="interne", nom="Camille", limite="2030-10-31", visee="2030-05-31", fichier=(io.BytesIO(dossier), "m.zip"))), "déposer une image": ("i", "/p/1/figures", lambda: dict(image=(io.BytesIO(png("pink")), "rose.png")))}
+              "verser un manuscrit neuf": ("i", "/nouveau", lambda: dict(genre="these", langue="fr", role="interne", nom="Camille", limite="2030-10-31", visee="2030-05-31", fichier=(io.BytesIO(dossier), "m.zip"))), "déposer une image": ("i", "/p/1/figures", lambda: dict(image=(io.BytesIO(png("pink")), "rose.png"))),
+              "ajouter une partie au milieu": ("i", "/p/1/plan", lambda: dict(acte="apres", partie=P["Introduction"], titre="Au milieu")), "passer un titre dans la partie d'avant": ("i", "/p/1/plan", lambda: dict(acte="monter", partie=res, rang=0, n=n(res)))}
     # un calcul déjà dans le texte, puis ses données qui changent
     lames = v("SELECT id FROM donnees WHERE nom LIKE 'Grades%'"); cas = v("SELECT id FROM donnees WHERE nom LIKE 'Cas%'"); grades = (d / "donnees" / v("SELECT copie FROM donnees WHERE id=?", lames)).read_bytes().replace(b"bas;haut", b"bas;bas", 5); I = Client("i")
     for q_ in ("resultat", "tableau", "figure"): assert I.poster("/p/1/stats/1", quoi=q_, partie=P["Introduction"]).status_code == 302
@@ -777,6 +780,57 @@ class Formulaire(html.parser.HTMLParser):
         d = collections.defaultdict(list)
         for k, v in self.L: d[k].append(re.sub(r"\r\n?|\n", "\r\n", v))
         return dict(d) | plus
+
+
+@famille
+def plan():
+    # --- le moteur : rien ne se perd, un titre garde ce qu'il couvre, chaque geste a son inverse
+    de = random.Random(4); essais = 0; corps = lambda X: sorted(b for t in X for b in A.blocs(t) if not b.startswith("#")); nus = lambda X: sorted(x[2] for t in X for x in A.titres_de(t))
+    def couvre(X, i, k): T = A.titres_de(X[i]); fin = A.gestes([A.titres_de(t) for t in X], i, k)[0]; return [(n - T[k][1], b) for _, n, b in T[k:fin]], [b for b in A.blocs(A.trancher(X[i], k, fin)[1]) if not b.startswith("#")]
+    for _ in range(300):
+        c = iter(range(999)); X = [A.propre("\n\n".join(["Avant %d." % next(c)] * de.randint(0, 1) + [y for _ in range(de.randint(0, 6)) for n in [next(c)] for y in ["#" * de.randint(2, 4) + f" T{n}"] + [f"Texte {n}.{j}, déjà." for j in range(de.randint(0, 2))]])) for _ in range(3)]
+        for i in range(3):
+            for k in range(len(A.titres_de(X[i]))):
+                fin, G = A.gestes([A.titres_de(t) for t in X], i, k)
+                for acte in G:
+                    N, (y, j) = A.retoucher(X, i, k, acte, "Neuf"); Y = [N.get(z, t) for z, t in enumerate(X)]; essais += 1; assert corps(Y) == corps(X), (acte, X, Y)
+                    if acte in ("dedans", "apres"): assert nus(Y) == sorted(nus(X) + ["Neuf"]) and A.titres_de(Y[y])[j][2] == "Neuf"; continue
+                    if acte == "renommer": assert A.titres_de(Y[y])[j][2] == "Neuf" and len(nus(Y)) == len(nus(X)); continue
+                    assert nus(Y) == nus(X) and A.titres_de(Y[y])[j][2] == A.titres_de(X[i])[k][2]
+                    if acte in ("monter", "descendre"):
+                        assert couvre(Y, y, j) == couvre(X, i, k), (acte, X, Y); inverse = "descendre" if acte == "monter" else "monter"
+                        R, ou = A.retoucher(Y, y, j, inverse); assert [R.get(z, t) for z, t in enumerate(Y)] == X and ou == (i, k), (acte, i, k, X, Y)
+                    elif acte == "droite": R, _ = A.retoucher(Y, y, j, "gauche"); assert R[i] == X[i]
+    assert essais > 5000 and A.retoucher(["## C# et F#\n\nx\n\n## B ##\ncollé"], 0, 1, "monter")[0][0] == "## B ##\ncollé\n\n## C# et F#\n\nx" and A.retoucher(["## A\n\n## C#"], 0, 1, "droite")[0][0] == "## A\n\n### C#"
+
+    # --- la page : sans JavaScript, chaque geste revient sur sa ligne, ouverte
+    d, con = monde(); I, D, R = Client("i"), Client("d"), Client("r"); v = lambda s, *a: valeur(con, s, *a); P = dict(con.execute("SELECT titre, id FROM parties WHERE projet=1")); mm, res, intro, dis = P["Matériel et méthodes"], P["Résultats"], P["Introduction"], P["Discussion"]
+    lire = lambda k=I, u="/p/1": html.unescape(k.lire(u).get_data(as_text=True)); n = lambda p: v("SELECT max(n) FROM versions WHERE partie=?", p); T = lambda p: v("SELECT texte FROM versions WHERE partie=? ORDER BY n DESC", p); ordre = lambda: [t for t, in con.execute("SELECT titre FROM parties WHERE projet=1 ORDER BY ordre, id")]
+    geste = lambda acte, p, k=None, qui=I, **f: qui.poster("/p/1/plan", acte=acte, partie=p, n=n(p) or 0, **({} if k is None else {"rang": k}), **f)
+    con.execute("DELETE FROM brouillons"); con.commit(); o = ordre(); r = geste("descendre", intro, qui=D); assert r.location == f"/p/1?plan={intro}#plan-{intro}" and ordre() == [o[1], o[0], *o[2:]]; h = lire(D, r.location.split("#")[0]); assert f'id="plan-{intro}"' in h and re.search(rf'id="plan-{intro}">.*?<details name="gestes" open>', h) and h.count('name="gestes" open') == 1
+    geste("monter", intro); assert ordre() == o and geste("monter", intro).location.endswith(f"souci=change#plan-{intro}") and "refais ton geste" in lire(u=f"/p/1?plan={intro}&souci=change")
+    r = geste("apres", intro, titre="## Annexe  A"); a = v("SELECT id FROM parties WHERE titre='Annexe A'"); assert ordre() == [o[0], "Annexe A", *o[1:]] and f"plan={a}" in r.location and geste("renommer", a, titre="Objectifs").status_code == 302 and "Objectifs" in ordre()
+    assert "souci=titre" in geste("renommer", a, titre="résultats").location and "souci=titre" in geste("apres", a, titre="Résultats").location and geste("renommer", a, titre="objectifs").location.endswith(f"plan={a}#plan-{a}") and geste("renommer", a, titre=" ## ").status_code == geste("exploser", a).status_code == 400
+    con.execute("INSERT INTO brouillons VALUES(?,'autre','x',0,'j','2026-01-01T00:00:00')", (a,)); con.commit(); assert "souci=pleine" in geste("supprimer", a).location; con.execute("DELETE FROM brouillons"); con.commit(); lire(u=f"/p/1/partie/{a}")
+    assert geste("supprimer", a).status_code == 302 and ordre() == o and "souci=change" in geste("supprimer", intro).location and ordre() == o      # une partie déjà écrite ne se supprime pas
+    # les titres : l'interne seul, une version par texte touché, et la numérotation suit
+    con.execute("INSERT INTO versions(partie,n,texte,par,quand) VALUES(?,?,?,1,'2026-01-02T00:00:00')", (mm, n(mm) + 1, "Chapeau.\n\n## Lames\n\nDes lames.\n\n### Tri [@a]\n\nLe tri, relu.\n\n## Mesures\n\nLes mesures.")); con.commit(); m = n(mm)
+    alex = v("SELECT id FROM membres WHERE compte='alex'"); con.execute("INSERT INTO relectures(partie,n,relecteur,demandee,rendue,avis) VALUES(?,?,?,'2026-01-02T00:00:00','2026-01-02T01:00:00','avis')", (mm, m, alex)); con.execute("INSERT INTO commentaires(relecture,bloc,texte) VALUES((SELECT max(id) FROM relectures),4,'Remarque sur le tri')"); con.commit()
+    assert geste("monter", mm, 2, qui=D).status_code == geste("dedans", mm, qui=D, titre="T").status_code == geste("descendre", mm, qui=R).status_code == 403 and "À gauche" not in lire(D) and "À gauche" in lire() and "/p/1/plan" not in lire(R)
+    r = geste("monter", mm, 2); assert r.location == f"/p/1?plan={mm}-0&fait=1#plan-{mm}-0" and T(mm) == "Chapeau.\n\n## Mesures\n\nLes mesures.\n\n## Lames\n\nDes lames.\n\n### Tri [@a]\n\nLe tri, relu." and n(mm) == m + 1 and v("SELECT note FROM versions WHERE partie=? ORDER BY n DESC", mm) == "plan : « Mesures » monté" and f"Version {m + 1} de « Matériel et méthodes » enregistrée" in lire(u=r.location.split("#")[0])
+    h = lire(u=f"/p/1/partie/{mm}"); assert "Sur un passage modifié depuis" not in h and h.index("Le tri, relu.") < h.index("Remarque sur le tri") and h.index("Les mesures.") < h.index("Le tri, relu.")      # déplacé tel quel, le paragraphe garde son commentaire
+    assert "souci=change" in I.poster("/p/1/plan", acte="monter", partie=mm, rang=1, n=m).location and "souci=change" in geste("monter", mm, 9).location and "souci=change" in geste("droite", mm, 0).location and n(mm) == m + 1
+    geste("droite", mm, 1); assert [x[1] for x in A.titres_de(T(mm))] == [2, 3, 4]; geste("gauche", mm, 1); geste("renommer", mm, 1, titre="Lames *HES*"); geste("dedans", mm, 1, titre="Colorations"); geste("apres", mm, 0, titre="Seuils"); assert [x[1:] for x in A.titres_de(T(mm))] == [(2, "Mesures"), (2, "Seuils"), (2, "Lames *HES*"), (3, "Tri [@a]"), (3, "Colorations")] and 'value="Lames *HES*"' in lire()
+    # d'une partie à l'autre, avec son tableau tiré des données
+    con.execute("INSERT INTO versions(partie,n,texte,par,quand) VALUES(?,?,?,1,'2026-01-03T00:00:00')", (res, n(res) + 1, "## Accord\n\nTable: Lecture {#tbl:lu}\n\n| a |\n|---|\n| 1 |\n\n## Fin\n\nBref.")); did = v("SELECT id FROM donnees WHERE nom LIKE 'Accord%'"); con.execute("INSERT INTO tirages(donnee,partie,cle,colonnes,sha) VALUES(?,?,'lu','[0]','x')", (did, res)); con.commit(); assert "↑ Passer dans « Matériel et méthodes »" in lire() and re.search(r'value="monter" disabled>↑ Monter', lire())
+    x, y = n(mm), n(res); r = geste("monter", res, 0); assert r.location.endswith(f"#plan-{mm}-5") and (n(mm), n(res)) == (x + 1, y + 1) and T(res) == "## Fin\n\nBref." and T(mm).endswith("| 1 |") and v("SELECT partie FROM tirages WHERE cle='lu'") == mm and "venu de « Résultats »" in v("SELECT note FROM versions WHERE partie=? ORDER BY n DESC", mm)
+    geste("descendre", mm, 5); assert T(res).startswith("## Accord") and v("SELECT partie FROM tirages WHERE cle='lu'") == res
+    # un brouillon, d'un côté ou de l'autre, arrête tout ; archivé, plus de plan à régler
+    qui = v("SELECT compte FROM membres WHERE projet=1 AND role='interne'"); con.execute("INSERT INTO brouillons VALUES(?,?,'x',1,'j','2026-01-01T00:00:00')", (mm, qui)); con.commit(); etat = tout(con); r = geste("monter", res, 0); assert f"souci=brouillon&ou={mm}" in r.location and tout(con) == etat and f"/p/1/partie/{mm}/ecrire" in lire(u=r.location.split("#")[0]) and "souci=brouillon" in geste("gauche", mm, 3).location
+    con.execute("DELETE FROM brouillons"); con.commit(); assert I.lire("/p/1?plan=<x>&souci=brouillon&ou=99").status_code == 200
+    # un manuscrit repris d'un fichier : ses parties changent d'ordre, son texte et ses titres restent ceux du fichier tant qu'on n'y écrit pas ici
+    con.execute("UPDATE projets SET source='x' WHERE id=1"); con.execute("UPDATE versions SET note='importée' WHERE partie=? AND n=?", (res, n(res))); con.commit(); avant = T(res); assert "souci=change" in geste("gauche", res, 0).location and "souci=change" in geste("renommer", res, titre="R").location and "souci=change" in geste("descendre", mm, 4).location and T(res) == avant and geste("monter", dis).status_code == 302
+    con.execute("UPDATE projets SET source=NULL, archive='2026-01-01T00:00:00' WHERE id=1"); con.commit(); assert geste("monter", mm).status_code == 403 and "/p/1/plan" not in lire(); return f"{essais} gestes tirés au sort, page, droits, brouillons"
 
 
 @famille

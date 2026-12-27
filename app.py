@@ -330,10 +330,50 @@ def propre(t): return re.sub(r"\n{3,}", "\n\n", t.replace("\r\n", "\n").replace(
 def blocs(t): return [b for b in re.split(r"\n\s*\n", propre(t)) if b.strip()]
 
 
-def plan(t):
-    """Les titres d'une partie : [(retrait 0 à 2, titre nu, n° du bloc où il se trouve)]. Titre « ## », sous-titre « ### », sous-sous-titre « #### »."""
+TITRE = re.compile(r" {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+
+
+def titres_de(t):
+    """Les titres d'un texte : [(n° de ligne, niveau 2 à 4, titre tel qu'il est tapé)]. Titre « ## », sous-titre « ### », sous-sous-titre « #### »."""
     # ponytail: un « # » dans un bloc de code compterait pour un titre ; une thèse n'a pas de code
-    return [(min(max(len(m[1]), 2), 4) - 2, Markup(md.renderInline(CITE.sub("", m[2]))).striptags().strip(), i) for i, b in enumerate(blocs(t)) for l in b.split("\n") if (m := re.match(r" {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*$", l)) and m[2]]
+    return [(n, min(max(len(m[1]), 2), 4), m[2]) for n, l in enumerate(t.split("\n")) if (m := TITRE.match(l)) and m[2].strip("# \t")]
+
+
+def plan(t):
+    """Les titres d'une partie : [(retrait 0 à 2, titre nu, n° du bloc où il se trouve)]."""
+    return [(niveau - 2, Markup(md.renderInline(CITE.sub("", brut))).striptags().strip(), i) for i, b in enumerate(blocs(t)) for _, niveau, brut in titres_de(b)]
+
+
+def trancher(t, *rangs):
+    """Le texte coupé devant ses titres de ces rangs, croissants ; un rang au-delà du dernier vaut la fin."""
+    L, T = t.split("\n"), titres_de(t); B = [0, *(T[r][0] if r < len(T) else len(L) for r in rangs), len(L)]
+    return ["\n".join(L[a:b]) for a, b in zip(B, B[1:])]
+
+
+def recoller(*x): return propre("\n\n".join(s.strip("\n") for s in x if s.strip()))
+
+
+def gestes(TT, i, k):
+    """(fin, {geste: où}) pour le titre de rang k de la partie i. TT : les titres de chaque partie. Un titre couvre tout jusqu'au prochain titre de son niveau ou au-dessus (rang « fin »), et ne se pose
+    jamais au milieu de ce qu'un autre couvre plus bas que lui. Au bord de sa partie, il passe dans la voisine. À droite, il lui faut un titre de son niveau au-dessus, dont il devient la sous-partie."""
+    T = TT[i]; n = T[k][1]; pose = lambda T, j: next((j for j in range(j, len(T)) if T[j][1] <= n), len(T)); fin = pose(T, k + 1); avant = next((j for j in range(k - 1, -1, -1) if T[j][1] <= n), None); G = {"renommer": (i, k), "apres": (i, fin)}
+    if avant is not None or i: G["monter"] = (i, avant) if avant is not None else (i - 1, len(TT[i - 1]))
+    if fin < len(T) or i + 1 < len(TT): G["descendre"] = (i, pose(T, fin + 1)) if fin < len(T) else (i + 1, pose(TT[i + 1], 0))
+    if n > 2: G["gauche"] = (i, k)
+    if n < 4: G["dedans"] = (i, fin)
+    if avant is not None and T[avant][1] == n and max(x[1] for x in T[k:fin]) < 4: G["droite"] = (i, k)
+    return fin, G
+
+
+def retoucher(X, i, k, acte, neuf=""):
+    """Un geste du plan sur les textes X des parties. k None : la partie elle-même, où l'on ajoute un titre. Rend ({n° de partie: son nouveau texte}, (partie, rang) où se trouve ensuite le titre)."""
+    TT = [titres_de(t) for t in X]; t = X[i]; fin, G = gestes(TT, i, k) if k is not None else (len(TT[i]), {"dedans": (i, len(TT[i]))}); y, j = G[acte]
+    if acte in ("dedans", "apres"): a, d = trancher(t, fin); return {i: recoller(a, "#" * (2 if k is None else TT[i][k][1] + (acte == "dedans")) + " " + neuf, d)}, (i, fin)
+    if y != i: a, s, d = trancher(t, k, fin); e, f = trancher(X[y], j); return {i: recoller(a, d), y: recoller(e, s, f)}, (y, j)
+    if acte in ("monter", "descendre"): a, b, c, d = trancher(t, *sorted((j, k, fin))); return {i: recoller(a, c, b, d)}, (i, j if j < k else j - fin + k)
+    a, s, d = trancher(t, k, fin); L = s.split("\n"); L[0] = "#" * TT[i][k][1] + " " + neuf if acte == "renommer" else L[0]
+    for n, niveau, _ in titres_de(s) if acte != "renommer" else (): L[n] = re.sub(r"^ {0,3}#+", "#" * (niveau + (1 if acte == "droite" else -1)), L[n])
+    return {i: recoller(a, "\n".join(L), d)}, (i, k)
 
 
 def est_objet(k): return k[:4] in ("fig:", "tbl:")
@@ -439,15 +479,17 @@ def differences(a, b):
 
 
 def places(a, b):
-    """{indice d'un paragraphe de a: indice du même paragraphe, intact, dans b}."""
-    return {m.a + d: m.b + d for m in difflib.SequenceMatcher(None, blocs(a), blocs(b), autojunk=False).get_matching_blocks() for d in range(m.size)}
+    """{indice d'un paragraphe de a: indice du même paragraphe, intact, dans b}. Déplacé tel quel, c'est toujours lui : ses commentaires le suivent."""
+    A, B = blocs(a), blocs(b); P = {m.a + d: m.b + d for m in difflib.SequenceMatcher(None, A, B, autojunk=False).get_matching_blocks() for d in range(m.size)}; libres = {}
+    for j in sorted(set(range(len(B))) - set(P.values()), reverse=True): libres.setdefault(B[j], []).append(j)
+    return P | {i: libres[x].pop() for i, x in enumerate(A) if i not in P and libres.get(x)}
 
 
 # ---------- état des parties : qui a la main, depuis quand ----------
 def parties(pid):
     if (vu := g.get("parties")) and vu[0] == pid:
         return vu[1]
-    out = q("SELECT * FROM parties WHERE projet=? ORDER BY ordre", pid); miens = {b["partie"]: b["quand"] for b in q("SELECT partie, quand FROM brouillons WHERE qui=?", g.get("compte"))}
+    out = q("SELECT * FROM parties WHERE projet=? ORDER BY ordre, id", pid); miens = {b["partie"]: b["quand"] for b in q("SELECT partie, quand FROM brouillons WHERE qui=?", g.get("compte"))}
     interne = next((m["id"] for m in g.membres if m["role"] == "interne"), None); directeurs = {m["id"] for m in g.membres if m["role"] == "directeur"}
     for pa in out:
         v = un("SELECT * FROM versions WHERE partie=? ORDER BY n DESC LIMIT 1", pa["id"]) or {"n": 0, "texte": "", "quand": None}
@@ -463,7 +505,7 @@ def parties(pid):
             etat, main, depuis = ("validée", None, dernier["rendue"]) if dernier["n"] == v["n"] else ("à relire", interne, v["quand"])
         elif dernier and dernier["n"] == v["n"]:
             etat, depuis = "à reprendre", dernier["rendue"]
-        pa.update(brouillon=miens.get(pa["id"]), n=v["n"], texte=v["texte"], quand=v["quand"], etat=etat, main=main, depuis=depuis, relectures=R, attente=attente,
+        pa.update(brouillon=miens.get(pa["id"]), n=v["n"], texte=v["texte"], quand=v["quand"], note=v.get("note"), etat=etat, main=main, depuis=depuis, relectures=R, attente=attente,
                   ouverts=un("SELECT count(*) c FROM commentaires c JOIN relectures r ON r.id=c.relecture WHERE r.partie=? AND r.rendue IS NOT NULL AND c.etat='ouvert'", pa["id"])["c"],
                   au_directeur=any(r["relecteur"] in directeurs for r in R), mots=len(re.findall(r"\w+", v["texte"])))
     g.parties = (pid, out)
@@ -751,8 +793,52 @@ def accueil():
 
 @app.route("/p/<int:pid>")
 def manuscrit(pid):
-    p = projet(pid); J = calendrier(p)
-    return page("projet.html", sans_auteur=not interne()["nom"], P=parties(pid), A=alertes(p), suivant=next((j for j in J if not j["ok"]), None), marge=marge(p, J) if J else None, T=q("SELECT * FROM taches WHERE projet=? ORDER BY fait IS NOT NULL, id", pid))
+    p = projet(pid); J = calendrier(p); A_ = request.args
+    return page("projet.html", L=plan_de(p, parties(pid)), ouvert=A_.get("plan"), souci=A_.get("souci"), fait="fait" in A_, ou=A_.get("ou", 0, int), sans_auteur=not interne()["nom"], P=parties(pid), A=alertes(p), suivant=next((j for j in J if not j["ok"]), None), marge=marge(p, J) if J else None, T=q("SELECT * FROM taches WHERE projet=? ORDER BY fait IS NOT NULL, id", pid))
+
+
+def plan_de(p, P):
+    """Le plan du manuscrit : une ligne par partie, puis par titre, avec les gestes que la personne connectée peut y faire. Une partie encore reprise d'un fichier tenu ailleurs garde son texte : y toucher couperait la reprise."""
+    TT, L, ecrit = [titres_de(propre(x["texte"])) for x in P], [], g.m["role"] == "interne"; libre_ = [ecrit and not (p["source"] and x["note"] == "importée") for x in P]
+    for i, x in enumerate(P):
+        G = {a: j for a, j in (("monter", i - 1), ("descendre", i + 1)) if 0 <= j < len(P)} | {"apres": i} | ({} if p["source"] else {"renommer": i}) | ({"supprimer": i} if not x["n"] and len(P) > 1 else {}) | ({"dedans": i} if libre_[i] else {})
+        L.append(dict(pa=x, k=None, r=0, cle=str(x["id"]), titre=x["titre"], brut=x["titre"], bloc=None, G=G if ecrit or g.m["role"] == "directeur" else {}))
+        L += [dict(pa=x, k=k, r=r + 1, cle=f"{x['id']}-{k}", titre=ti, brut=TT[i][k][2], bloc=b, G={a: ou for a, ou in gestes(TT, i, k)[1].items() if libre_[ou[0]]} if libre_[i] else {}) for k, (r, ti, b) in enumerate(plan(x["texte"]))]
+    return L
+
+
+@app.post("/p/<int:pid>/plan")
+def regler_plan(pid):
+    """Un geste du plan. Une partie change de rang ou de titre ; un titre du texte part avec tout ce qu'il couvre, et chaque texte touché devient une nouvelle version. Tout ou rien."""
+    p = projet(pid, "interne", "directeur"); acte, k, neuf = champ("acte"), request.form.get("rang", type=int), re.sub(r"\s+", " ", champ("titre")).lstrip("# ")[:200]; paid = request.form.get("partie", 0, int); partie(pid, paid)
+    if acte not in ("monter", "descendre", "gauche", "droite", "renommer", "dedans", "apres", "supprimer") or acte in ("renommer", "dedans", "apres") and not neuf: abort(400)
+    if (k is not None or acte == "dedans") and g.m["role"] != "interne": abort(403)      # toucher au texte, c'est écrire
+    def vers_(paid, k=None, **plus): cle = str(paid) if k is None else f"{paid}-{k}"; return redirect(f"/p/{pid}?{urllib.parse.urlencode({'plan': cle} | plus)}#plan-{cle}")
+    with seul() as b:
+        g.pop("parties", None); P = parties(pid); l = next((l for l in plan_de(p, P) if l["pa"]["id"] == paid and l["k"] == k), None)
+        if not l or acte not in l["G"] or (k is not None or acte == "dedans") and champ("n") != str(l["pa"]["n"]): return vers_(paid, souci="change")      # la page affichée n'est plus à jour
+        x, ids = l["pa"], [y["id"] for y in P]; i = ids.index(paid)
+        if k is None and acte != "dedans":
+            neuf = neuf[:120]
+            if acte in ("renommer", "apres") and any(cle_titre(y["titre"]) == cle_titre(neuf) for y in P if acte == "apres" or y is not x): return vers_(paid, souci="titre")      # « Reprendre mon travail » reconnaît une partie à son titre
+            if acte == "renommer": b.execute("UPDATE parties SET titre=? WHERE id=?", (neuf, paid))
+            elif acte == "apres": paid = b.execute("INSERT INTO parties(projet,titre) VALUES(?,?)", (pid, neuf)).lastrowid; ids.insert(i + 1, paid)
+            elif acte == "supprimer":
+                if un("SELECT 1 FROM brouillons WHERE partie=?", paid): return vers_(paid, souci="pleine")
+                b.execute("DELETE FROM lectures WHERE partie=?", (paid,)); b.execute("DELETE FROM parties WHERE id=?", (paid,)); ids.remove(paid); paid = ids[max(i - 1, 0)]
+            else: j = l["G"][acte]; ids[i], ids[j] = ids[j], ids[i]
+            b.executemany("UPDATE parties SET ordre=? WHERE id=?", [*map(tuple, enumerate(ids))]); return vers_(paid)
+        T, (y, j) = retoucher([propre(z["texte"]) for z in P], i, k, acte, neuf)
+        for z in T:
+            if P[z]["brouillon"]: return vers_(paid, k, souci="brouillon", ou=ids[z])      # il partirait de l'ancien plan, et reviendrait dessus
+            if len(T[z]) > LONG: abort(Response(f"Texte trop long : {LONG} signes au plus.", 413))
+        dit = f"« {l['titre'][:80]} » "; dit = {i: dit + f"passé dans « {P[y]['titre']} »", y: dit + f"venu de « {x['titre']} »"} if y != i else {i: f"« {neuf[:80]} » ajouté" if acte in ("dedans", "apres") else dit + {"monter": "monté", "descendre": "descendu", "gauche": "décalé à gauche", "droite": "décalé à droite", "renommer": f"renommé « {neuf[:80]} »"}[acte]}
+        for z, t in T.items():
+            if t != P[z]["texte"]: b.execute("INSERT INTO versions(partie,n,texte,par,quand,note) VALUES(?,?,?,?,?,?)", (ids[z], P[z]["n"] + 1, t, g.m["id"], maintenant(), "plan : " + dit[z]))
+        if y != i:      # un tableau tiré d'un jeu de données part avec son paragraphe
+            for r in q("SELECT id, cle FROM tirages WHERE partie=?", paid):
+                if f"{{#tbl:{r['cle']}}}" in T[y] and f"{{#tbl:{r['cle']}}}" not in T[i]: b.execute("UPDATE tirages SET partie=? WHERE id=?", (ids[y], r["id"]))
+        return vers_(ids[y], j, fait=1)
 
 
 @app.post("/p/<int:pid>/comme")
@@ -2180,9 +2266,6 @@ def proprietes(pid):
                     if garde: raise             # rien n'est défait : la transaction entière est abandonnée
                     b.execute("UPDATE membres SET compte=NULL WHERE id=? AND projet=?", (mid, pid))      # a écrit ou relu : on garde son nom, on lui retire l'accès
         except sqlite3.IntegrityError: return redirect(ici + "?souci=valide")
-    elif acte == "partie":
-        if not champ("titre"): abort(400)
-        ecrire("INSERT INTO parties(projet,ordre,titre) VALUES(?,(SELECT coalesce(max(ordre),0)+1 FROM parties WHERE projet=?),?)", pid, pid, champ("titre")[:120])
     else: abort(400)
     return redirect(ici)
 

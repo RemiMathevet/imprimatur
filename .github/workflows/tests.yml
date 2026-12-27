@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partie: [test_imprimatur.py, test_stats.py, test_sauvegarde.py, test_bases.py, test_solidite.py droits, test_solidite.py audit, test_solidite.py tableaux, test_solidite.py concurrence, test_solidite.py interruption, test_solidite.py word, test_solidite.py exports]
+        partie: [test_imprimatur.py, test_stats.py, test_sauvegarde.py, test_bases.py, test_solidite.py droits, test_solidite.py audit, test_solidite.py tableaux, test_solidite.py plan, test_solidite.py concurrence, test_solidite.py interruption, test_solidite.py word, test_solidite.py exports]
     name: ${{ matrix.partie }}
     steps:
       - uses: actions/checkout@v7

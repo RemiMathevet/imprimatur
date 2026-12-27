@@ -351,7 +351,7 @@ photo_.backup(con); con.commit()
 # titres d'une partie : le plan y mène, depuis la partie et depuis le manuscrit
 assert A.plan("Avant.\n\n## Un *titre* [@a2020]\n\ntexte\n### Sous ##\n\n#### Sous-sous\n\n# Trop haut\n\n####### rien\n\n##Collé\n\n## <b>x</b> & y") == [(0, "Un titre", 1), (1, "Sous", 2), (2, "Sous-sous", 3), (0, "Trop haut", 4), (0, "<b>x</b> & y", 7)]
 mm_ = P["Matériel et méthodes"]; h = vu(X, f"/p/1/partie/{mm_}"); assert "Plan de la partie" in h and re.search(r'<li class="r0"><a href="#p\d+">Lecture</a>', h) and "Plan de la partie" not in vu(X, f"/p/1/partie/{P['Introduction']}")
-h = vu(X, "/p/1"); assert "Plan détaillé" in h and re.search(rf'<li class="r1"><a href="/p/1/partie/{mm_}#p\d+">Statistiques</a>', h)
+h = vu(X, "/p/1"); assert "Plan détaillé" in h and "/p/1/plan" not in h and re.search(rf'<li class="r1" id="plan-{mm_}-\d+"><a href="/p/1/partie/{mm_}#p\d+">Statistiques</a>', h)
 assert 'data-niveau' in vu(X, f"/p/1/partie/{mm_}/ecrire") or X.lire(f"/p/1/partie/{mm_}/ecrire").status_code == 403
 tete = lambda k, u="/": vu(k, u).split(">")[1]; assert "data-" not in tete(X); assert X.poster("/parametres", theme="terminal", de="/p/1/stats").location == "/parametres?de=/p/1/stats" and 'data-theme="terminal"' in tete(X, "/p/1") and "data-" not in tete(C)
 X.poster("/parametres", taille="grande"); assert 'data-theme="terminal" data-taille="grande"' in tete(X) and "data-largeur" not in tete(X); assert X.poster("/parametres", theme="<x>").status_code == X.poster("/parametres").status_code == 400 and 'data-theme="terminal"' in tete(X); X.poster("/parametres", theme="auto", taille="normale"); assert "data-" not in tete(X)
