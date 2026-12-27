@@ -49,6 +49,10 @@ assert np.allclose(np.percentile(D["x"], [25, 50, 75]), R["quartiles"]); p = cal
 a, b = map(list, deplier(D["these"], ["bas", "haut"], ["bas", "haut"])); qui = [f"P{i}" for i in range(120)]; ici = dict(question="accord", a=1, b=2); L4 = jeu(patient=qui * 4, a=a * 4, b=b * 4); large = lambda r: r["haut"] - r["bas"]
 refuse("se répète : 480 lignes pour 120 patients", brut, *L4, **ici); honnete = brut(*L4, **ici | dict(unite="plusieurs", patient=0)); naif = brut(*jeu(a=a * 4, b=b * 4), question="accord", a=0, b=1); vrai = R["kappa_these"]
 assert abs(large(honnete) / large(vrai) - 1) < .12 and large(naif) < .55 * large(vrai) and honnete["effet"] == naif["effet"], (large(honnete), large(naif), large(vrai))
+# … et c'est dit : le chiffre porte sur les lames, chacune comptant pour une ; seul l'intervalle tient compte des patients
+dit = {la: calc(*L4, langue=la, **ici | dict(unite="plusieurs", patient=0))[0] for la in ("fr", "en")}
+assert "portent sur les prélèvements, chacun comptant pour un" in dit["fr"]["methode"] and "estimates are per sample, each counting once" in dit["en"]["methode"] and any("un patient qui a plus de lignes pèse plus" in x for x in dit["fr"]["notes"])
+assert "comptant pour un" not in calc(*jeu(a=a, b=b), question="accord", a=0, b=1)[0]["methode"]      # une ligne par patient : rien à préciser
 C, L = jeu(cas=["A", "A", "B", "B"] + [f"C{i}" for i in range(16)], poids=[1, 3, 5, 7] + list(range(10, 26)), g=["x"] * 10 + ["y"] * 10); ici = dict(question="comparer", mesure=1, groupe=2, unite="plusieurs", patient=0, ref="x")
 r = calc(C, L, resume="moyenne", **ici)[0]; assert (r["chiffres"]["na"], r["chiffres"]["nb"]) == ("10", "8") and "leur moyenne" in r["methode"]; assert brut(C, L, resume="max", test="welch", **ici)["effet"] != brut(C, L, resume="moyenne", test="welch", **ici)["effet"]
 refuse("Dis comment résumer", calc, C, L, **ici); L[1][2] = "y"; refuse("change d’une ligne à l’autre chez 1 patient[.]", calc, C, L, resume="moyenne", **ici)

@@ -613,6 +613,52 @@ def audit():
     for etat, attendu in ((None, [303] * 4), (F, [303, 401, 401, 401])):       # en mémoire, chacun ouvre (le témoin) ; avec le fichier, un seul
         L = [ctx.Process(target=assaut, args=(etat,)) for _ in range(4)]; [x.start() for x in L]; vus = sorted(q.get(timeout=40) for _ in L); [x.join(10) for x in L]
         assert vus == attendu, f"le même code, quatre processus, état {etat} : {vus}"
+    # une adresse de données ne porte pas de paramètre : un jeton d'accès finirait dans le manifeste et la déclaration de disponibilité
+    for lieu in ("https://depot.example/public/a.csv?token=SECRETX", "https://depot.example/public/a.csv#SECRETX", "depot.example/a.csv?X-Amz-Signature=SECRETX"):
+        r = I.k.post("/p/1/donnees", data=dict(origine="adresse", nature="brute", nom="Par jeton", lieu=lieu), headers=I.h); assert r.status_code == 400 and "jeton d&#39;accès" in r.get_data(as_text=True) and not v("SELECT count(*) FROM donnees WHERE lieu LIKE '%SECRETX%'"), (lieu, r.status_code)
+    assert I.k.post("/p/1/donnees", data=dict(origine="adresse", nature="brute", nom="Publique", lieu="https://depot.example/public/a.csv"), headers=I.h).status_code == 302      # le témoin : la même sans paramètre est notée
+    con.execute("INSERT INTO donnees(projet,nom,nature,origine,lieu,quand,vu,etat) VALUES(1,'Ancienne','brute','adresse','https://depot.example/public/b.csv?sig=SECRETX#SECRETX','2026-01-01','2026-01-01','noté sans être ouvert')"); con.commit()      # une ligne d'avant ce refus
+    Dn = [dict(x) for x in con.execute("SELECT * FROM donnees WHERE projet=1")]; sorties = A.manifeste(Dn, set()) + " ".join(A.disponibilite(Dn, la) for la in ("fr", "en")); assert "SECRETX" not in sorties and sorties.count("https://depot.example/public/b.csv") == 3, sorties[-400:]
+    import zipfile; z = zipfile.ZipFile(io.BytesIO(I.lire("/p/1/export.zip").data)); lus = {n: z.read(n).decode("utf-8", "replace") for n in z.namelist() if n.endswith((".tsv", ".md", ".txt", ".json"))}
+    assert any("depot.example/public/b.csv" in t for t in lus.values()), sorted(lus)      # l'archive emportée cite bien cette donnée…
+    assert not any("SECRETX" in t for t in lus.values())      # … sans son jeton
+    con.execute("DELETE FROM donnees WHERE nom IN ('Ancienne','Publique')"); con.commit()
+    # ce qui est jugé interne est joint à une adresse interne, jugée au moment même de la connexion : un DNS qui change de réponse ne fait rien sortir
+    import donnees as Dz, http.server, socket, threading, urllib.request
+    assert [Dz.interne(x) for x in ("10.0.0.1", "127.0.0.1", "::1", "fe80::1%eth0", "::ffff:10.0.0.1", "8.8.8.8", "::ffff:8.8.8.8", "2001:4860:4860::8888")] == [True] * 5 + [False] * 3
+    class Dit(http.server.BaseHTTPRequestHandler):
+        def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(b"ici " + self.headers["Host"].encode())
+        def log_message(self, *a): pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Dit); threading.Thread(target=srv.serve_forever, daemon=True).start(); port = srv.server_address[1]
+    vrai_dns, vrai_lien, reponses, joints = socket.getaddrinfo, socket.create_connection, [], []
+    def dns(h, p, *a, **k): return vrai_dns(reponses.pop(0) if len(reponses) > 1 else reponses[0], p, *a, **k) if h == "modele.interne.example" else vrai_dns(h, p, *a, **k)
+    def lien(adr, *a, **k):
+        ou = socket.getaddrinfo(adr[0], adr[1])[0][4][0]; joints.append(ou)      # où la connexion irait : pour un nom, c'est ici qu'il est résolu
+        if ou == "8.8.8.8": raise OSError("dehors : pas de vraie connexion pendant l'essai")
+        return vrai_lien((ou, adr[1]), *a, **k)
+    socket.getaddrinfo, socket.create_connection = dns, lien; u = f"http://modele.interne.example:{port}/"
+    try:
+        reponses[:] = ["127.0.0.1"]; assert A.ia.dehors(u) is None and Dz.ouvreur(True).open(u, timeout=5).read() == f"ici modele.interne.example:{port}".encode() and joints == ["127.0.0.1"]      # un nom interne : joint, à l'adresse jugée
+        reponses[:] = ["127.0.0.1", "8.8.8.8"]; joints.clear(); assert A.ia.dehors(u) is None      # jugé interne…
+        try: Dz.ouvreur(True).open(u, timeout=5); raise AssertionError("joint malgré un DNS qui a changé de réponse")
+        except OSError as e: assert "ne mène plus au réseau interne" in str(e) and joints == [], (e, joints)      # … puis le DNS répond autre chose : refusé, sans un seul paquet vers dehors
+        reponses[:] = ["127.0.0.1", "8.8.8.8"]; joints.clear(); assert A.ia.dehors(u) is None      # le témoin : l'ancien ouvreur, lui, part vers l'adresse du dehors
+        try: urllib.request.build_opener(Dz.SansDetour, urllib.request.ProxyHandler({})).open(u, timeout=5)
+        except OSError: pass
+        assert joints == ["8.8.8.8"], joints
+        reponses[:] = ["8.8.8.8"]; assert A.ia.dehors(u) == "modele.interne.example"
+        if shutil.which("openssl"):             # en HTTPS, joindre l'adresse jugée ne dispense pas du certificat : il reste jugé sur le nom
+            import ssl, subprocess; cle, cert = str(Path(d) / "tls.key"), str(Path(d) / "tls.pem")
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", cle, "-out", cert, "-subj", "/CN=modele.interne.example", "-addext", "subjectAltName=DNS:modele.interne.example"], check=True, capture_output=True)
+            tls = http.server.HTTPServer(("127.0.0.1", 0), Dit); c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(cert, cle); tls.socket = c.wrap_socket(tls.socket, server_side=True); threading.Thread(target=tls.serve_forever, daemon=True).start()
+            avant_, os.environ["SSL_CERT_FILE"] = os.environ.get("SSL_CERT_FILE"), cert; reponses[:] = ["127.0.0.1"]; dns_ = socket.getaddrinfo
+            socket.getaddrinfo = lambda h, p, *a, **k: dns_("modele.interne.example" if h == "autre.interne.example" else h, p, *a, **k)      # un second nom, même serveur
+            try:
+                assert Dz.ouvreur(True).open(f"https://modele.interne.example:{tls.server_address[1]}/", timeout=5).read().startswith(b"ici modele.interne.example")
+                try: Dz.ouvreur(True).open(f"https://autre.interne.example:{tls.server_address[1]}/", timeout=5); raise AssertionError("un certificat fait pour un autre nom a été accepté")
+                except OSError as e: assert "CERTIFICATE_VERIFY_FAILED" in str(e), e
+            finally: socket.getaddrinfo = dns_; tls.shutdown(); os.environ.pop("SSL_CERT_FILE") if avant_ is None else os.environ.update(SSL_CERT_FILE=avant_)
+    finally: socket.getaddrinfo, socket.create_connection = vrai_dns, vrai_lien; srv.shutdown()
     # la demande de permis dit que le courrier n'est pas parti, faute d'adresse
     con.execute("UPDATE projets SET demo=0 WHERE id=1"); con.execute("UPDATE jalons SET fait='2026-01-01' WHERE projet=1"); con.commit(); cond = A.conditions; A.conditions = lambda p: [(True, "tout est prêt", "", "/p/1")]; lc = A.lire_courrier; A.lire_courrier = lambda: {"mode": "smtp", "hote": "smtp.exemple", "mdp": ""}
     try: assert I.poster("/p/1/permis", acte="demander").status_code == 302 and "Le courrier à la scolarité n’est pas parti" in I.lire("/p/1/permis").get_data(as_text=True) and v("SELECT parti FROM mails ORDER BY id DESC").startswith("non envoyé")

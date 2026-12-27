@@ -1,5 +1,5 @@
 """Jeux de données : lire un tableau, en prendre l'empreinte, refuser les colonnes nominatives. Rien ici ne modifie un fichier du service."""
-import csv, hashlib, io, json, re, unicodedata, urllib.parse, urllib.request, zipfile
+import csv, hashlib, http.client, io, ipaddress, json, re, socket, unicodedata, urllib.parse, urllib.request, zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -132,9 +132,38 @@ class SansDetour(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k): return None      # une redirection mènerait hors de l'adresse déclarée
 
 
+def interne(adresse):
+    """Une adresse du réseau du service ou de la machine. « ::ffff:8.8.8.8 » est 8.8.8.8."""
+    a = ipaddress.ip_address(adresse.split("%")[0]); a = getattr(a, "ipv4_mapped", None) or a
+    return a.is_private or a.is_loopback
+
+
+def _dedans(adr, *a, **k):
+    """La connexion de ce qui a été jugé interne : le nom est résolu une fois, jugé, puis joint à cette adresse-là. Un DNS qui change de réponse entre le contrôle et la connexion ne fait donc rien sortir."""
+    A = list(dict.fromkeys(x[4][0] for x in socket.getaddrinfo(adr[0], adr[1], type=socket.SOCK_STREAM)))
+    if not all(interne(x) for x in A): raise OSError(f"« {adr[0]} » ne mène plus au réseau interne : rien n'est parti")
+    for i, x in enumerate(A):
+        try: return socket.create_connection((x, adr[1]), *a, **k)      # une adresse en chiffres : plus aucune question au DNS
+        except OSError:
+            if i == len(A) - 1: raise
+
+
+def _relie(classe):
+    def fabrique(*a, **k): c = classe(*a, **k); c._create_connection = _dedans; return c      # http.client garde le reste : le certificat est toujours jugé sur le nom
+    return fabrique
+
+
+class _Http(urllib.request.HTTPHandler):
+    def http_open(self, req): return self.do_open(_relie(http.client.HTTPConnection), req)
+
+
+class _Https(urllib.request.HTTPSHandler):
+    def https_open(self, req): return self.do_open(_relie(http.client.HTTPSConnection), req, context=self._context)
+
+
 def ouvreur(direct=False):
-    """Aucune redirection suivie. direct : sans le proxy que l'environnement donnerait (http_proxy) ; ce qui est jugé interne ne passe par personne."""
-    return urllib.request.build_opener(SansDetour, *([urllib.request.ProxyHandler({})] if direct else []))
+    """Aucune redirection suivie. direct : pour ce qui a été jugé interne. Sans le proxy que l'environnement donnerait (http_proxy), et vers une adresse interne seulement, jugée au moment même de la connexion."""
+    return urllib.request.build_opener(SansDetour, *([urllib.request.ProxyHandler({}), _Http, _Https] if direct else []))
 
 
 def telecharger(url, direct=False):

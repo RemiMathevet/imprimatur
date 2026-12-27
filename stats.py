@@ -290,7 +290,7 @@ def logiciel(e):
     return e(f" Calculs : Python {platform.python_version()}, SciPy {scipy.__version__}, logiciel Imprimatur.", f" Computations used Python {platform.python_version()} and SciPy {scipy.__version__}, through the Imprimatur software.")
 
 
-GRAPPES = lambda e: e(f" Un même patient pouvant donner plusieurs prélèvements, les intervalles ont été obtenus en rééchantillonnant les patients (bootstrap, {TIRAGES} tirages).", f" Because a patient could contribute several samples, intervals were obtained by resampling patients (bootstrap, {TIRAGES} draws).")
+GRAPPES = lambda e: e(f" Un même patient pouvant donner plusieurs prélèvements, les estimations portent sur les prélèvements, chacun comptant pour un, et les intervalles ont été obtenus en rééchantillonnant les patients (bootstrap, {TIRAGES} tirages).", f" Because a patient could contribute several samples, estimates are per sample, each counting once, and intervals were obtained by resampling patients (bootstrap, {TIRAGES} draws).")
 TRAIT = lambda e: e(" Trait : intervalle de confiance à 95 %.", " Line: 95% confidence interval.")
 BILATERAL = lambda e: e(" Le test était bilatéral, au seuil de 5 %.", " The test was two-sided, with a 5% threshold.")
 
@@ -308,7 +308,7 @@ def calculer(C, L, D, langue="fr"):
     if R["brut"].get("p", 0) >= .05: R["notes"].append("Cela ne montre pas que c’est pareil des deux côtés : l’intervalle dit jusqu’où l’écart pourrait aller.")
     if D.get("resume") and D.get("unite") == "plusieurs" and D["question"] in ("decrire", "comparer", "apparier"): R["methode"] += e(" Quand un patient avait plusieurs prélèvements, une seule valeur a été gardée : " + ("la plus haute." if D["resume"] == "max" else "leur moyenne."), " When a patient had several samples, a single value was kept: " + ("the highest." if D["resume"] == "max" else "their mean."))
     if G:
-        R["methode"] += GRAPPES(e); R["notes"].append(f"{n} lignes pour {len(set(G))} patients : l’intervalle en tient compte.")
+        R["methode"] += GRAPPES(e); R["notes"].append(f"{n} lignes pour {len(set(G))} patients : l’intervalle en tient compte. Le chiffre lui-même compte chaque ligne pour une : un patient qui a plus de lignes pèse plus. Pour que chaque patient pèse autant, garde une ligne par patient dans le fichier.")
         if len(set(G)) < 20: R["notes"].append("Moins de 20 patients : cet intervalle est fragile.")
     if ecartes: R["chiffres"]["ecartes"] = str(ecartes); R["resultat"] += e(f" ⟦ecartes⟧ cas incomplet{'s' * (ecartes > 1)} {'ont été écartés' if ecartes > 1 else 'a été écarté'}.", f" ⟦ecartes⟧ incomplete case{'s were' if ecartes > 1 else ' was'} excluded.")
     for k in ("resultat", "legende", "legende_figure"):

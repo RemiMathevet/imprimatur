@@ -1218,17 +1218,20 @@ def lectures(genre): return (app.config["RACINES_DONNEES"] if genre == "dossier"
 def tirages(pid): return [t | {"perime": t["sha"] != t["actuel"] and f"{{#tbl:{t['cle']}}}" in t["texte"]} for t in q("SELECT t.*, d.nom, d.sha actuel, d.projet, (SELECT texte FROM versions v WHERE v.partie=t.partie ORDER BY n DESC LIMIT 1) texte FROM tirages t JOIN donnees d ON d.id=t.donnee WHERE d.projet=? ORDER BY t.id", pid)]
 
 
+def sans_parametres(adresse): return re.split(r"[?#]", adresse)[0]      # une adresse notée avant que les paramètres soient refusés : ce qui suit « ? » peut être un jeton d'accès
+
+
 def manifeste(D, joints):
-    """Même forme que les manifestes de données brutes habituels. Un chemin du serveur ou d'une machine locale n'en sort jamais."""
+    """Même forme que les manifestes de données brutes habituels. Un chemin du serveur ou d'une machine locale n'en sort jamais, un paramètre d'adresse non plus."""
     noms = {d["id"]: d["nom"] for d in D}; ou = {"fichier": "conservé au service", "chemin": "conservé au service", "nominatif": "données nominatives, conservées localement, non diffusées"}
-    L = [("file", "url", "downloaded", "size_bytes", "sha256", "nature", "licence", "derived_from", "script")] + [(d["nom"], "dans cette archive" if d["id"] in joints else d["lieu"] if d["origine"] == "adresse" else ou[d["origine"]], d["quand"], d["taille"], d["sha"], d["nature"], d["licence"], noms.get(d["issu"]), d["script"]) for d in D]
+    L = [("file", "url", "downloaded", "size_bytes", "sha256", "nature", "licence", "derived_from", "script")] + [(d["nom"], "dans cette archive" if d["id"] in joints else sans_parametres(d["lieu"]) if d["origine"] == "adresse" else ou[d["origine"]], d["quand"], d["taille"], d["sha"], d["nature"], d["licence"], noms.get(d["issu"]), d["script"]) for d in D]
     return "".join("\t".join(re.sub(r"^(?=[=+\-@])", "'", re.sub(r"\s+", " ", str(v if v is not None else ""))) for v in l) + "\n" for l in L)      # une case qui commence par = + - @ serait une formule dans un tableur
 
 
 def disponibilite(D, langue):
     """Brouillon de « Data availability », à relire et à coller."""
     fr_ = langue == "fr"; X = lambda *o: [d for d in D if d["origine"] in o]; liste = lambda L: ", ".join(d["nom"] + (f" ({d['licence']})" if d["licence"] else "") for d in L); S = []
-    if A := X("adresse"): S.append(("Données accessibles en ligne : " if fr_ else "Data available online: ") + " ; ".join(f"{d['nom']}, {d['lieu']}" + (f" ({d['licence']})" if d["licence"] else "") for d in A) + ".")
+    if A := X("adresse"): S.append(("Données accessibles en ligne : " if fr_ else "Data available online: ") + " ; ".join(f"{d['nom']}, {sans_parametres(d['lieu'])}" + (f" ({d['licence']})" if d["licence"] else "") for d in A) + ".")
     if A := X("fichier"): S.append((f"Fournies en supplément : {liste(A)}." if fr_ else f"Provided as supplementary files: {liste(A)}."))
     if A := X("chemin"): S.append((f"Disponibles sur demande motivée auprès des auteurs : {liste(A)}." if fr_ else f"Available from the authors on reasonable request: {liste(A)}."))
     if X("nominatif"): S.append("Les données individuelles des patients ne peuvent pas être partagées." if fr_ else "Individual patient data cannot be shared.")
@@ -1299,6 +1302,7 @@ def page_donnees(pid):
             issu = request.form.get("issu", 0, int) or None; issu and la_donnee(pid, issu)      # tout se vérifie avant d'écrire : un fichier refusé ne reste pas sur le disque
             if o == "fichier": x = deposer(f.read(), lieu)
             elif o == "nominatif": x = {"etat": "jamais ouvert"}
+            elif o == "adresse" and ("?" in lieu or "#" in lieu): raise donnees.Refus("Adresse à écrire sans rien après « ? » ou « # » : un jeton d'accès y finirait dans le manifeste et dans la déclaration de disponibilité. Donne l'adresse publique du fichier, ou dépose le fichier lui-même.")
             elif o == "adresse" and ((u := urllib.parse.urlparse(lieu if "//" in lieu else "//" + lieu)).username or u.password or "@" in u.netloc): raise donnees.Refus("Adresse à écrire sans identifiant ni mot de passe.")
             else: x = releve(o, lieu)
             x = dict(projet=pid, nom=champ("nom")[:120], nature=champ("nature"), origine=o, lieu=lieu, licence=champ("licence")[:120] or None, issu=issu, script=champ("script")[:300] or None, quand=maintenant(), vu=maintenant()) | x

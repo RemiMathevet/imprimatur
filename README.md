@@ -33,7 +33,7 @@ L'administrateur règle les destinations dans le menu Paramètres : un dossier d
 Une fiche par jeu : brut ou traité, d'où il vient, taille, empreinte SHA-256, licence, jeu dont il est tiré, script. Quatre origines :
 
 - **fichier déposé** (CSV, TSV, Excel, JSON, PNG, JPEG) : copie figée, téléchargeable, tableaux affichés ;
-- **chemin sur le serveur** ou **adresse web, IP** : ouverts seulement si l'administrateur a déclaré le dossier ou l'adresse, sinon notés sans être ouverts. « Vérifier » dit si le fichier a changé ;
+- **chemin sur le serveur** ou **adresse web, IP** : ouverts seulement si l'administrateur a déclaré le dossier ou l'adresse, sinon notés sans être ouverts. Une adresse s'écrit sans identifiant ni paramètre (rien après « ? ») : un jeton d'accès irait sinon dans le manifeste. « Vérifier » dit si le fichier a changé ;
 - **nominatives** : seul le chemin sur la machine locale est noté, visible de l'auteur. Le fichier n'est jamais ouvert et le chemin ne sort dans aucun export.
 
 Un petit jeu devient un tableau du manuscrit ; si les données changent, le tableau est signalé et se refait d'un geste. L'export en archive porte un manifeste, et la page propose un brouillon de « Data availability ». Un fichier dont une colonne ressemble à un nom, une date de naissance, un numéro de dossier ou d'examen est refusé : c'est un garde-fou, pas une garantie.
@@ -42,7 +42,7 @@ Un petit jeu devient un tableau du manuscrit ; si les données changent, le tabl
 
 Cinq questions : décrire une population, comparer deux groupes, comparer deux mesures chez les mêmes patients, mesurer l'accord entre deux lecteurs, juger un test ou un score face à la vérité. Le résultat donne l'effet, son intervalle à 95 %, p, les effectifs et les données manquantes, avec une figure, un tableau et la phrase de « Matériel et méthodes ».
 
-- **Une ligne, c'est un patient ?** La question est posée à chaque fois. Si un patient revient sur plusieurs lignes, il compte pour un : ses lignes sont résumées, ou l'intervalle est calculé par tirage de patients entiers.
+- **Une ligne, c'est un patient ?** La question est posée à chaque fois. Si un patient revient sur plusieurs lignes, elles sont résumées en une seule (description, comparaison), ou gardées (accord, diagnostic) : le chiffre porte alors sur les prélèvements, chacun comptant pour un, et l'intervalle est calculé par tirage de patients entiers.
 - **Le critère principal se déclare d'abord**, daté. Tous les essais restent au journal, visible du directeur et des relecteurs, avec la probabilité d'avoir trouvé quelque chose par hasard.
 - **Les chiffres sont reliés au texte** : `[@stat:3.effet]` affiche la valeur du calcul n° 3. Si les données changent, le manuscrit le signale ; « Refaire » met à jour les phrases, le tableau et la figure.
 - Un jeu nominatif n'est jamais ouvert, donc jamais calculé.
@@ -107,6 +107,8 @@ Essayé avec le kit MCP officiel en Python (1.30 et 2.4) et une vraie base de li
 ## Ce qui sort de la machine
 
 Les DOI, vers Crossref et doi.org, et vers Europe PMC si l'on fait lire les articles (les articles libres sont alors demandés au NCBI) ; seul le DOI part, pas la phrase. Les demandes à l'API Zotero, si une bibliothèque est reliée. Les mails, vers le serveur SMTP que l'administrateur a réglé : titre de la partie, avis, résumé de la relecture et lien, jamais le texte du manuscrit. La lecture des adresses de données déclarées par l'administrateur, et les envois au service.
+
+Ce qui est réglé comme interne (modèle, base de livres, adresse de données) n'est joint qu'à une adresse interne, jugée au moment même de la connexion.
 
 Seulement si un administrateur branche un modèle d'IA extérieur : les consignes qu'on lui fait lire, et les phrases qui citent un article, avec l'accord de la personne qui écrit (voir [IA](#ia)). Rien d'autre.
 

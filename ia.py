@@ -1,7 +1,7 @@
 """Lecture d'un guide du thésard et des articles cités par un modèle : celui du service (Magos, Ollama, llama.cpp…) ou, si l'administrateur le règle, un modèle extérieur au format OpenAI. Le modèle CITE ; le code vérifie la citation mot pour mot et calcule les jours ; un humain retient ou écarte."""
-import http.client, ipaddress, json, re, socket, subprocess, tempfile, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
+import http.client, json, re, socket, subprocess, tempfile, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 
-from donnees import SansDetour, ouvreur
+from donnees import SansDetour, interne, ouvreur
 
 INDICES = re.compile(r"semaine|jours?\b|mois\b|délai|avant la soutenance|police|interligne|marge|justifi|recto|taille|lignes maximum|mots.?cl[ée]s|pagination|vancouver", re.I)
 NOMBRES = {k: i + 1 for i, k in enumerate("un deux trois quatre cinq six sept huit neuf dix".split())} | {"une": 1, "quinze": 15}
@@ -72,9 +72,8 @@ def magos(consigne, texte, m, attente):
 def dehors(url):
     """Le nom de l'hôte si une seule de ses adresses sort du réseau interne, None sinon."""
     h = urllib.parse.urlparse(url).hostname
-    try: A = [ipaddress.ip_address(x[4][0].split("%")[0]) for x in socket.getaddrinfo(h, None)]
+    try: return None if all(interne(x[4][0]) for x in socket.getaddrinfo(h, None)) else h      # le même jugement qu'à la connexion (donnees.ouvreur)
     except (OSError, ValueError): raise Panne(f"« {h} » ne mène nulle part : vérifie l'adresse.") from None
-    return None if all(a.is_private or a.is_loopback for a in A) else h
 
 
 REFUS = {401: "La clé est refusée.", 403: "La clé est refusée, ou ce modèle ne lui est pas ouvert.", 402: "Il n'y a plus de crédit.", 404: "Adresse ou modèle introuvable.", 400: "La demande est refusée : modèle inconnu, ou texte trop long pour lui.", 413: "Le texte est trop long pour ce modèle.", 422: "La demande est refusée : modèle inconnu, ou réglage qu'il n'accepte pas.", 429: "Trop de demandes, ou plus de crédit."}
