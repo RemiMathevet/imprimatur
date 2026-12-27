@@ -311,10 +311,10 @@ R.poster(f"/p/1/relecture/{rid}/commenter", bloc=0, texte="Préciser."); assert 
 time.sleep(1.1); I.lire(f"/p/1/partie/{P['Introduction']}"); R.lire(f"/p/1/partie/{P['Introduction']}"); assert not dit(I); time.sleep(1.1); I.poster(f"/p/1/commentaire/{un('SELECT max(id) FROM commentaires')}", acte="repondre", texte="Fait."); assert dit(R) == ["Camille Exemple a répondu à une remarque"] and not dit(I), (dit(R), dit(I))
 
 # sans TOTP : le mot de passe suffit, l'activation n'en demande pas ; avec, un compte sans code reste dehors
-A.app.config["SANS_TOTP"] = True; A.app.config["PORTE"].echecs.clear(); assert entrer(A.app.test_client(), "camille", "camille").status_code == 303 and entrer(A.app.test_client(), "chef", "chef").status_code == 303 and entrer(A.app.test_client(), "camille", "faux").status_code == 401
+A.app.config["SANS_TOTP"] = True; A.app.config["PORTE"].oublier(); assert entrer(A.app.test_client(), "camille", "camille").status_code == 303 and entrer(A.app.test_client(), "chef", "chef").status_code == 303 and entrer(A.app.test_client(), "camille", "faux").status_code == 401
 with con: j = A.inviter(con, A.nouveau_compte(con, "Sans Code")).split("/")[-1]
 k = A.app.test_client(); h = k.get("/invitation/" + j).get_data(as_text=True); assert "otpauth" not in h and 'name="code"' not in h and k.post("/invitation/" + j, data=dict(mail="s@x.fr", mdp="mot de passe long", encore="mot de passe long"), headers={"Origin": "http://localhost"}).status_code == 200 and k.get("/", headers={"Accept": "text/html"}).status_code == 200
-A.app.config["SANS_TOTP"] = False; assert k.get("/").status_code == 401 and entrer(A.app.test_client(), "sans-code", "mot de passe long").status_code == 401 and entrer(A.app.test_client(), "camille", "camille").status_code == 401; A.app.config["PORTE"].echecs.clear()
+A.app.config["SANS_TOTP"] = False; assert k.get("/").status_code == 401 and entrer(A.app.test_client(), "sans-code", "mot de passe long").status_code == 401 and entrer(A.app.test_client(), "camille", "camille").status_code == 401; A.app.config["PORTE"].oublier()
 
 # démonstration publique : une copie par visiteur, rien ne sort
 sys.path.insert(0, str(A.Path(A.__file__).with_name("demo"))); import presenter
@@ -485,7 +485,7 @@ if shutil.which("pdftotext"):
     assert "Bonjour le guide" in ia.texte_pdf(pdf_) and ia.texte_pdf(pdf_, 7) == "Bonjour"
     try: ia.texte_pdf(b"%PDF-1.4 rien"); raise SystemExit("un PDF illisible passe")
     except subprocess.CalledProcessError: pass
-dd = d / "demo"; (dd / "visites").mkdir(parents=True); m = A.ouvrir(dd / "demo.db"); maquette.semer(m); maquette.guide(m); m.close(); A.app.config.update(DB=str(dd / "demo.db"), VISITES=str(dd / "visites"), MAGOS=None); A.app.config["PORTE"].echecs.clear()
+dd = d / "demo"; (dd / "visites").mkdir(parents=True); m = A.ouvrir(dd / "demo.db"); maquette.semer(m); maquette.guide(m); m.close(); A.app.config.update(DB=str(dd / "demo.db"), VISITES=str(dd / "visites"), MAGOS=None); A.app.config["PORTE"].oublier()
 z = A.app.test_client(); assert entrer(z, "soffoet", "soffoet").status_code == 303 and z.get("/").status_code == 200 and entrer(A.app.test_client(), "chef", "chef", code(OTP, 1)).status_code == 401
 V, W = client("soffoet"), client("soffoet"); V.lire("/"); W.lire("/"); V.poster("/p/1/proprietes", acte="titre", titre="Titre de V", langue="fr"); assert b"Titre de V" in V.lire("/").data and b"Titre de V" not in W.lire("/").data and len(list((dd / "visites").iterdir())) == 3
 assert V.poster("/p/1/references", acte="verifier").status_code == 403 and V.lire("/destinations").status_code == 403 and "rétractée" in V.lire("/p/1/references").get_data(as_text=True) and "7 lues." in V.lire("/p/1/appuis").get_data(as_text=True) and V.poster("/p/1/appuis", acte="lire").status_code == 409 and "Interligne de 1,5" in V.lire("/p/1/ia").get_data(as_text=True)

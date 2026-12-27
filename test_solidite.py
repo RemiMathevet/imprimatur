@@ -593,10 +593,26 @@ def audit():
     assert I.k.post("/p/1/donnees", data=dict(origine="fichier", nature="traitée", nom="Mesures", issu="9999", fichier=(io.BytesIO(b"a;b\n1;3\n"), "m.csv")), headers=I.h).status_code == 404 and F() == avant
     assert I.k.post("/p/1/donnees", data=dict(origine="fichier", nature="traitée", nom="Mesures", fichier=(io.BytesIO(b"a;b\n1;3\n"), "m.csv")), headers=I.h).status_code == 302 and len(F()) == len(avant) + 1
     # le ralentissement de connexion compte par compte : la clé puis l'adresse ne donnent pas deux séries d'essais
-    PO = A.app.config["PORTE"]; PO.echecs.clear(); con.execute("UPDATE comptes SET mail='camille@chu.example' WHERE cle='camille'"); con.commit(); codes = []
+    PO = A.app.config["PORTE"]; PO.oublier(); con.execute("UPDATE comptes SET mail='camille@chu.example' WHERE cle='camille'"); con.commit(); codes = []
     with A.app.test_client() as k:
         for n in range(8): codes.append(k.post("/connexion", data=dict(identifiant=("camille", "camille@chu.example")[n % 2], mdp="faux"), headers={"Origin": "http://localhost"}).status_code)
-    PO.echecs.clear(); assert codes[:5] == [401] * 5 and codes[5:] == [429] * 3, codes
+    PO.oublier(); assert codes[:5] == [401] * 5 and codes[5:] == [429] * 3, codes
+    # les essais ratés et le dernier code servi vivent dans un fichier : ni un redémarrage ni un second processus ne les remettent à zéro
+    import flask, multiprocessing, porte
+    otp = porte.secret_neuf(); moi = {"cle": "x", "mdp": porte.hacher("le bon mot de passe"), "sel": "argon2", "totp": otp}; F = Path(d) / "essai-porte.db"; maintenant = lambda plus=0: porte.code_totp(otp, int(time.time() // 30) + plus)
+    def service(etat):                          # un service qui démarre : sa mémoire est vide
+        a = flask.Flask("porte"); return a, porte.Porte(a, lambda i: dict(moi) if i == "x" else None, "Essai", Path(d) / "essai-secret.key", etat=etat)
+    def entre(a, mdp, code=""): return a.test_client().post("/connexion", data=dict(identifiant="x", mdp=mdp, code=code)).status_code
+    a1, p1 = service(F); c0 = maintenant(-1); assert entre(a1, "le bon mot de passe", c0) == 303 and entre(a1, "le bon mot de passe", c0) == 401 and oct(F.stat().st_mode & 0o777) == "0o600"
+    assert entre(service(F)[0], "le bon mot de passe", c0) == 401, "un code déjà servi repasse après un redémarrage"
+    assert entre(service(None)[0], "le bon mot de passe", c0) == 303      # le témoin : en mémoire seulement, il repassait
+    p1.oublier(); assert [entre(a1, "faux") for _ in range(6)] == [401] * 5 + [429] and entre(service(F)[0], "le bon mot de passe", maintenant()) == 429, "un redémarrage rend ses essais à qui force la porte"
+    assert entre(service(None)[0], "faux") == 401       # le témoin
+    p1.oublier(); ctx = multiprocessing.get_context("fork"); q, ensemble, c1 = ctx.Queue(), ctx.Barrier(4), maintenant(1)
+    def assaut(etat): a, _ = service(etat); ensemble.wait(20); q.put(entre(a, "le bon mot de passe", c1))      # quatre processus, le même code au même instant
+    for etat, attendu in ((None, [303] * 4), (F, [303, 401, 401, 401])):       # en mémoire, chacun ouvre (le témoin) ; avec le fichier, un seul
+        L = [ctx.Process(target=assaut, args=(etat,)) for _ in range(4)]; [x.start() for x in L]; vus = sorted(q.get(timeout=40) for _ in L); [x.join(10) for x in L]
+        assert vus == attendu, f"le même code, quatre processus, état {etat} : {vus}"
     # la demande de permis dit que le courrier n'est pas parti, faute d'adresse
     con.execute("UPDATE projets SET demo=0 WHERE id=1"); con.execute("UPDATE jalons SET fait='2026-01-01' WHERE projet=1"); con.commit(); cond = A.conditions; A.conditions = lambda p: [(True, "tout est prêt", "", "/p/1")]; lc = A.lire_courrier; A.lire_courrier = lambda: {"mode": "smtp", "hote": "smtp.exemple", "mdp": ""}
     try: assert I.poster("/p/1/permis", acte="demander").status_code == 302 and "Le courrier à la scolarité n’est pas parti" in I.lire("/p/1/permis").get_data(as_text=True) and v("SELECT parti FROM mails ORDER BY id DESC").startswith("non envoyé")

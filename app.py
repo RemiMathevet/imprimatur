@@ -217,7 +217,8 @@ def secours(cle, code):
 def installer():
     """Pages de connexion ; à appeler une fois la configuration connue."""
     aide = '<p class="doux">Démonstration publique : identifiant <b>soffoet</b>, mot de passe <b>soffoet</b>, pas de code.</p>' if app.config["VISITES"] else ""
-    app.config["PORTE"] = porte.Porte(app, chercher, "Imprimatur", Path(app.config["DB"]).with_name("secret.key") if not app.config["VISITES"] else Path(app.config["VISITES"]).with_name("secret.key"), app.config["HOTE"], aide=aide, secours=secours, code=not (app.config["SANS_TOTP"] or app.config["VISITES"]))
+    a_cote = lambda nom: Path(app.config["VISITES"] or app.config["DB"]).with_name(nom)      # à côté de la base ; en démonstration, à côté des espaces des visiteurs
+    app.config["PORTE"] = porte.Porte(app, chercher, "Imprimatur", a_cote("secret.key"), app.config["HOTE"], aide=aide, secours=secours, code=not (app.config["SANS_TOTP"] or app.config["VISITES"]), etat=lambda: a_cote("porte.db"))
     app.config["PORTE"].attributs = lambda: "".join(f' data-{k}="{v}"' for k, v in affichage().items() if v not in ("auto", "normale"))      # valeurs prises dans AFFICHAGE : rien à échapper
     if app.config["OCULARIUM"]: app.config["PORTE"].apres = app.config["OCULARIUM"] + "/sortie"      # se déconnecter ferme les deux
     app.config["PORTE"].publics = lambda: ("soffoet",) if app.config["VISITES"] else ()      # un compte que tout le monde partage : seules les limites par adresse le gardent
@@ -258,7 +259,7 @@ def ouvrir_visite():
                 if len([*R.iterdir()]) < 150 and shutil.disk_usage(R).free > 100 << 20: break
                 if time.time() - quand_ < 1800: abort(503)      # tous les espaces servent : celui d'un visiteur au travail n'est pas repris pour un nouveau venu
                 shutil.rmtree(vieux, ignore_errors=True)
-            g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key", "ia.json", "courrier.json", "bases.json"]); d = R / c
+            g.nouvelle = c = secrets.token_hex(16); shutil.copytree(D.parent, R / c, ignore=lambda *_: [R.name, "secret.key", "liaison.key", "ia.json", "courrier.json", "bases.json", "porte.db", "porte.db-journal"]); d = R / c
     try: os.utime(d)
     except FileNotFoundError: pass
     g.visite = str(d / D.name)

@@ -64,6 +64,33 @@ Python 3.12, LibreOffice Writer et poppler-utils, puis `pip install -r requireme
 
 Le service écoute sur `127.0.0.1:5103` ; mettre devant un proxy HTTPS qui transmet `Host` et `X-Forwarded-For`.
 
+## Exploitation
+
+**Un seul processus.** Le service sert cent connexions à la fois dans un seul processus : ses files d'attente et sa copie de nuit y vivent. Ne pas en lancer un second sur la même base.
+
+**Ce qu'il y a sur le disque**, à côté de la base (`/donnees` dans Docker), lisible du seul compte du service :
+
+| Fichier | Ce qu'il porte | Dans la sauvegarde |
+|---|---|---|
+| `imprimatur.db` | manuscrits, versions, commentaires, comptes, journal de l'IA, mails | oui |
+| `figures/`, `donnees/` | images et données déposées | oui |
+| `secret.key` | la clé qui signe les sessions et les appareils reconnus | non |
+| `liaison.key` | la clé partagée avec Ocularium, s'il est relié | non |
+| `ia.json`, `courrier.json`, `bases.json` | clé d'IA, mot de passe des mails, jetons des bases de livres | non |
+| `porte.db` | essais de connexion ratés du dernier quart d'heure, dernier code servi à chaque compte | non |
+
+`porte.db` garde ces deux protections d'un redémarrage à l'autre. Service arrêté, il peut être effacé sans rien perdre d'autre.
+
+**Changer une clé.** `secret.key`, après un doute ou le départ de qui administrait la machine : la supprimer et relancer. Une clé neuve est créée, toutes les sessions se ferment, chacun se reconnecte avec son code ; rien d'autre ne change.
+
+    docker compose exec imprimatur rm /donnees/secret.key && docker compose restart imprimatur
+
+`liaison.key` : de même, puis relancer aussi Ocularium. La clé d'IA, le mot de passe des mails et les jetons des livres se remplacent dans « Paramètres ». Mot de passe ou téléphone perdu : « Paramètres », « Comptes », « Tout réinitialiser » donne à la personne un nouveau lien ; quand elle s'en sert, son mot de passe et son code changent et ses anciennes sessions se ferment. Pour fermer tout de suite, couper le compte.
+
+**Journaux.** Les accès et les erreurs vont sur la sortie du service : `docker compose logs imprimatur`, ou `journalctl -u imprimatur` sans Docker. Les liens de lecture y sont masqués. Le service ne les efface pas : leur durée se règle dans Docker ou journald.
+
+**Ce qui est gardé.** Une session dure sept jours, un appareil reste reconnu trente jours, un essai raté compte un quart d'heure, un lien de lecture vaut de 7 à 90 jours. Les copies de sauvegarde : quatorze jours, puis une par mois pendant un an. Le reste, versions, commentaires, journal de l'IA et mails, n'est jamais effacé par le service : c'est au service hospitalier de dire combien de temps il le garde.
+
 ## Avant d'ouvrir
 
 Pas de données de patient dans les manuscrits, les figures ou les données déposées. Les comptes portent des noms et des mails professionnels : prévenir le délégué à la protection des données. La liste de [ce qui sort de la machine](README.md#ce-qui-sort-de-la-machine) est dans le README.

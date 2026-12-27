@@ -57,7 +57,7 @@ Relié à Ocularium, une visionneuse à part (pas encore publiée), Imprimatur l
 
 ## Comptes
 
-Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien valable sept jours, une seule fois ; la personne choisit son mail et son mot de passe, règle son application et reçoit huit codes de secours. Les essais sont limités, un appareil est reconnu trente jours, couper un compte ferme ses sessions aussitôt. Un compte partagé n'a pas de code mais ne peut que lire. `--sans-totp` se contente du mot de passe pour tous : à garder pour un réseau fermé, celui d'un hôpital par exemple. Un compte ne voit que la thèse fictive tant qu'on ne l'ajoute pas à un manuscrit.
+Mot de passe et code TOTP. L'administrateur crée le compte et transmet un lien valable sept jours, une seule fois ; la personne choisit son mail et son mot de passe, règle son application et reçoit huit codes de secours. Les essais sont limités, et le restent après un redémarrage, un appareil est reconnu trente jours, couper un compte ferme ses sessions aussitôt. Un compte partagé n'a pas de code mais ne peut que lire. `--sans-totp` se contente du mot de passe pour tous : à garder pour un réseau fermé, celui d'un hôpital par exemple. Un compte ne voit que la thèse fictive tant qu'on ne l'ajoute pas à un manuscrit.
 
 ## Articles tenus ailleurs
 

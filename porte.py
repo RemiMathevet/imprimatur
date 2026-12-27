@@ -1,11 +1,13 @@
 """Connexion par page pour un petit site Flask : mot de passe et code TOTP, essais ralentis, appareil reconnu 30 jours.
 
-    porte = Porte(app, chercher, "Nom du site", "chemin/secret.key", hote="site.exemple")
+    porte = Porte(app, chercher, "Nom du site", "chemin/secret.key", hote="site.exemple", etat="chemin/porte.db")
     c = porte.qui()        # dans before_request : le compte connecté, ou None
+
+etat : le fichier SQLite où vivent les essais ratés et le dernier code servi. Ils survivent alors à un redémarrage et valent pour tous les processus du service. Sans lui, ils restent en mémoire.
 
 chercher(identifiant) rend None ou un dict : cle, mdp (argon2, ou SHA-256 avec sel), sel, totp (secret base32, vide = pas de code), et ce que le site veut garder.
 Un compte coupé, un mot de passe ou un TOTP changé ferment aussitôt toutes les sessions."""
-import base64, hashlib, hmac, html, os, re, secrets, struct, threading, time
+import base64, contextlib, hashlib, hmac, html, os, re, secrets, sqlite3, struct, threading, time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -59,10 +61,10 @@ def cle_de(fichier):
 
 
 class Porte:
-    def __init__(self, app, chercher, nom, secret, hote="", libelle="Mail ou identifiant", aide="", secours=None, code=True):
-        """hote : nom public, ou plusieurs séparés par une espace (cookies « Secure » quand on y passe). secours(cle, code) consomme un code de secours et dit s'il était bon. code=False : aucun compte n'a de code, la page n'en demande pas."""
+    def __init__(self, app, chercher, nom, secret, hote="", libelle="Mail ou identifiant", aide="", secours=None, code=True, etat=None):
+        """hote : nom public, ou plusieurs séparés par une espace (cookies « Secure » quand on y passe). secours(cle, code) consomme un code de secours et dit s'il était bon. code=False : aucun compte n'a de code, la page n'en demande pas. etat : un chemin, ou une fonction qui le rend."""
         self.chercher, self.nom, self.hotes, self.libelle, self.aide, self.secours, self.code = chercher, nom, hote.split(), libelle, aide, secours, code
-        self.echecs, self.pas, self.verrou, self.apres = {}, {}, threading.Lock(), "/connexion"      # apres : où mène la déconnexion
+        self.fichier, self.ouvert, self.verrou, self.apres = etat, (None, None), threading.Lock(), "/connexion"      # apres : où mène la déconnexion
         self.publics = lambda: ()                   # identifiants partagés par tout le monde (démonstration) : pas de limite « par compte », qui fermerait la porte à tous
         self.attributs = lambda: ""                 # attributs de <html> de la page de connexion : l'application y met son habillage
         app.secret_key = cle_de(secret); self.signe = URLSafeTimedSerializer(app.secret_key, salt="appareil"); porte = self
@@ -93,14 +95,33 @@ class Porte:
 
     def cles(self, identifiant): i = identifiant.lower(); return (("deux", f"{i}|{self.ip()}"), *([] if i in self.publics() else [("compte", i)]), ("ip", self.ip()))
 
-    def bloque(self, identifiant, connu=False, essai=None):
-        """essai : l'instant de celui qui se présente, compté s'il passe. Compter et juger sous le même verrou : cent essais au même instant ne passent pas tous."""
+    @contextlib.contextmanager
+    def etat(self):
+        """Les essais ratés et le dernier code servi, lus et écrits d'un seul tenant : le verrou pour les fils de ce processus, la transaction SQLite pour les autres processus."""
+        f = str((self.fichier() if callable(self.fichier) else self.fichier) or ":memory:"); ici = (os.getpid(), f)
         with self.verrou:
-            t = time.time(); self.echecs = {k: v for k, L in self.echecs.items() if (v := [x for x in L if t - x < FENETRE])}
-            non = any(len(self.echecs.get(k, ())) >= ESSAIS[k[0]] for k in self.cles(identifiant)[:1 if connu else 3])      # un appareil reconnu n'est pas gêné par les essais des autres
-            if essai and not non:
-                for k in self.cles(identifiant): self.echecs.setdefault(k, []).append(essai)
+            if self.ouvert[0] != ici:           # premier usage, fichier déplacé, ou processus né d'un fork : une connexion SQLite ne passe pas d'un processus à l'autre
+                if f != ":memory:": os.close(os.open(f, os.O_WRONLY | os.O_CREAT, 0o600))      # des identifiants et des adresses : lisible du service seul
+                e = sqlite3.connect(f, timeout=10, isolation_level=None, check_same_thread=False)
+                e.executescript("CREATE TABLE IF NOT EXISTS echecs(sorte TEXT NOT NULL, cle TEXT NOT NULL, t REAL NOT NULL); CREATE INDEX IF NOT EXISTS echecs_cle ON echecs(sorte, cle); CREATE TABLE IF NOT EXISTS servis(compte TEXT PRIMARY KEY, pas INTEGER NOT NULL)")
+                self.ouvert = (ici, e)
+            e = self.ouvert[1]; e.execute("BEGIN IMMEDIATE")
+            try: yield e
+            except BaseException: e.execute("ROLLBACK"); raise
+            else: e.execute("COMMIT")
+
+    def bloque(self, identifiant, connu=False, essai=None):
+        """essai : l'instant de celui qui se présente, compté s'il passe. Compter et juger d'un seul tenant : cent essais au même instant ne passent pas tous."""
+        K = self.cles(identifiant)
+        with self.etat() as e:
+            e.execute("DELETE FROM echecs WHERE t<=?", (time.time() - FENETRE,))
+            non = any(e.execute("SELECT count(*) FROM echecs WHERE sorte=? AND cle=?", k).fetchone()[0] >= ESSAIS[k[0]] for k in K[:1 if connu else 3])      # un appareil reconnu n'est pas gêné par les essais des autres
+            if essai and not non: e.executemany("INSERT INTO echecs VALUES(?,?,?)", [(*k, essai) for k in K])
             return non
+
+    def oublier(self):
+        """Efface les essais ratés : tout le monde peut réessayer."""
+        with self.etat() as e: e.execute("DELETE FROM echecs")
 
     def connaitre(self, r, c):
         """Ouvre la session et reconnaît l'appareil."""
@@ -115,13 +136,13 @@ class Porte:
     def second(self, c, code):
         if not c.get("totp") or self.reconnu(c): return True
         p = pas_du_code(c["totp"], code) if code else None
-        with self.verrou:
-            if p is not None and p > self.pas.get(c["cle"], 0): self.pas[c["cle"]] = p; return True      # un code ne sert qu'une fois
-        return bool(code and p is None and self.secours and self.secours(c["cle"], code))
+        if p is not None:
+            with self.etat() as e: return e.execute("INSERT INTO servis VALUES(?,?) ON CONFLICT(compte) DO UPDATE SET pas=excluded.pas WHERE excluded.pas>servis.pas", (c["cle"], p)).rowcount == 1      # un code ne sert qu'une fois, quel que soit le processus qui le reçoit
+        return bool(code and self.secours and self.secours(c["cle"], code))
 
     def noter_echec(self, identifiant):
-        with self.verrou:
-            for k in self.cles(identifiant): self.echecs.setdefault(k, []).append(time.time())
+        K = self.cles(identifiant)
+        with self.etat() as e: e.executemany("INSERT INTO echecs VALUES(?,?,?)", [(*k, time.time()) for k in K])
 
     def connexion(self):
         suite = request.values.get("suite", "/"); suite = suite if re.fullmatch(r"/(?![/\\])[^\x00-\x20\\]*", suite) else "/"      # un chemin d'ici : Werkzeug ôte une tabulation en écrivant l'en-tête, et « /\t/ailleurs » deviendrait « //ailleurs »
@@ -132,7 +153,8 @@ class Porte:
             else:
                 with ARGON: bon = bon_mdp(c or self.leurre(), request.form.get("mdp", "")[:500])
                 if c and bon and self.second(c, request.form.get("code", "").strip()[:16]):
-                    with self.verrou: self.echecs.pop(self.cles(qui)[0], None); [L.remove(t) for k in self.cles(qui)[1:] if t in (L := self.echecs.get(k, []))]
+                    K = self.cles(qui)
+                    with self.etat() as e: e.execute("DELETE FROM echecs WHERE sorte=? AND cle=?", K[0]); e.executemany("DELETE FROM echecs WHERE sorte=? AND cle=? AND t=?", [(*k, t) for k in K[1:]])      # la série de cette personne sur cet appareil s'efface ; ailleurs, seul cet essai-ci
                     return self.connaitre(redirect(suite, 303), c)
                 souci, etat = "Identifiant, mot de passe ou code refusé." if self.code else "Identifiant ou mot de passe refusé.", 401
         e = html.escape
