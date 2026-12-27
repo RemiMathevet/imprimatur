@@ -849,6 +849,10 @@ def tableaux():
     o_ = {f"o{im(c)['id']}": i for i, c in enumerate(("dessin-1", "dessin-2"), 1)}; assert k.poster("/p/1/planche", o_ | dict(cle="pl")).status_code == 302; con.execute("UPDATE images SET quand='2026-01-01T00:00:00' WHERE cle='pl'"); con.commit(); assert "a changé depuis" in lire("/p/1/figures"); n = v("SELECT count(*) FROM images")
     assert k.poster("/p/1/planche", o_ | dict(refaire="pl", colonnes=1)).location == "/p/1/figures?ajoutee=pl&remplacee=1" and v("SELECT count(*) FROM images") == n and json.loads(im("pl")["recette"])["colonnes"] == 1 and "a changé depuis" not in lire("/p/1/figures")
 
+    # Ocularium ne propose de remplacer que ce qu'une région peut remplacer : ni la planche, ni la figure calculée ; et à qui peut écrire
+    A.app.config.update(OCULARIUM="http://o", LIAISON="k" * 64); vue = lambda q_: next(p for p in A.app.test_client().get("/liaison", headers={"X-Liaison": "k" * 64, "X-Compte": GENS[q_], "X-Jeton": A.app.config["PORTE"].jeton(A.chercher(GENS[q_]))}).json["projets"] if p["id"] == 1); i_, d_ = vue("i"), vue("d"); A.app.config.update(OCULARIUM="", LIAISON="")
+    assert "dessin-1" in i_["figures"] and not {"pl", "stat-1"} & set(i_["figures"]) and im("pl") and im("stat-1") and i_["langue"] == "fr" and i_["peut"] and d_["figures"] == [] and not d_["peut"]
+
     # --- la sauvegarde emporte l'historique, une copie d'avant la version 11 se vérifie encore ; la thèse fictive remise à neuf n'en garde rien
     import sauvegarde; X = sauvegarde.attendus(d / "t.db")[0]; A_ = {(g_, x) for g_, x in con.execute("SELECT genre, fichier FROM anciens")}; assert {g_ for g_, _ in A_} == {"donnees", "images"} and {("donnees" if g_ == "donnees" else "figures", x) for g_, x in A_} <= X
     c2 = sqlite3.connect(d / "v10.db"); con.backup(c2); c2.execute("DROP TABLE anciens"); c2.commit(); c2.close(); assert sauvegarde.attendus(d / "v10.db")[0] < X; con.execute("UPDATE projets SET demo=1 WHERE id=1"); con.commit(); maquette.semer(con); assert not v("SELECT count(*) FROM anciens")

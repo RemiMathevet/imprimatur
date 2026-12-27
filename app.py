@@ -1553,7 +1553,8 @@ def liaison():
     P = []
     for p in mes_projets():
         projet(p["id"]); D = q("SELECT * FROM donnees WHERE projet=? ORDER BY id", p["id"]) if voit_lames() else []
-        P.append(dict(id=p["id"], titre=p["titre"], peut=g.m["role"] == "interne" and not p["archive"], figures=[i["cle"] for i in q("SELECT cle FROM images WHERE projet=? AND stat IS NULL ORDER BY id DESC", p["id"])], donnees=[dict(id=d["id"], nom=d["nom"], chemin=str(c)) for d in D if (c := visible(d))]))
+        peut = g.m["role"] == "interne" and not p["archive"]      # figures : ce qu'une région peut remplacer, ni un calcul ni une planche
+        P.append(dict(id=p["id"], titre=p["titre"], langue=p["langue"], peut=peut, figures=[i["cle"] for i in q("SELECT cle FROM images WHERE projet=? AND stat IS NULL AND recette IS NULL ORDER BY id DESC", p["id"])] if peut else [], donnees=[dict(id=d["id"], nom=d["nom"], chemin=str(c)) for d in D if (c := visible(d))]))
     return jsonify(nom=g.qui, lecture=g.lecture, invite=bool(g.lien), espace=Path(g.visite).parent.name if app.config["VISITES"] else "", projets=P)
 
 
